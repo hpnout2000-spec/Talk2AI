@@ -1302,7 +1302,7 @@ export function initChat() {
 
     function refreshThinkingEffortUI() {
       const settings = settingsStore.get();
-      const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+      const isGlm53 = settings.selected_model_type === 'glm53';
       const isPreserve = isGlm53 ? true : !!(settings.preserve_thinking ?? settings.genai_preserve_thinking);
       const preserveCheck = document.getElementById('chat-preserve-thinking-toggle-check');
       const preserveRow = document.getElementById('chat-preserve-thinking-toggle-row');
@@ -1320,7 +1320,7 @@ export function initChat() {
       }
       let effort = settings.reasoning_effort || 'none';
       const qwenEnabled = !isGlm53 && !!settings.qwen35_thinking_support;
-      const gemmaStyleEnabled = !isGlm53 && !!(settings.gemma4_support && settings.change_gemma4_thinking_style);
+      const gemmaStyleEnabled = !isGlm53 && !!((settings.selected_model_type === 'gemma4' || settings.gemma4_support) && settings.change_gemma4_thinking_style);
       const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
       if (isGlm53) {
@@ -1397,7 +1397,7 @@ export function initChat() {
       preserveThinkingToggleRow.addEventListener('click', (e) => {
         e.stopPropagation();
         const curSettings = settingsStore.get();
-        const isGlm53 = curSettings.selected_model_type === 'glm53' || !!curSettings.glm53_thinking_support;
+        const isGlm53 = curSettings.selected_model_type === 'glm53';
         if (isGlm53) return; // Cannot disable when GLM 5.3 is active
         const current = !!(curSettings.preserve_thinking ?? curSettings.genai_preserve_thinking);
         settingsStore.save({
@@ -1426,9 +1426,9 @@ export function initChat() {
         e.stopPropagation();
         const currentSettings = settingsStore.get();
         const currentEffort = currentSettings.reasoning_effort || 'none';
-        const isGlm53 = currentSettings.selected_model_type === 'glm53' || !!currentSettings.glm53_thinking_support;
+        const isGlm53 = currentSettings.selected_model_type === 'glm53';
         const qwenEnabled = !isGlm53 && !!currentSettings.qwen35_thinking_support;
-        const gemmaStyleEnabled = !isGlm53 && !!(currentSettings.gemma4_support && currentSettings.change_gemma4_thinking_style);
+        const gemmaStyleEnabled = !isGlm53 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
         const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
         if (isGlm53) {
@@ -1459,7 +1459,7 @@ export function initChat() {
       const value = opt.dataset.value;
       if (!value || value === 'extended') return;
       const cur = settingsStore.get();
-      const isGlm53 = cur.selected_model_type === 'glm53' || !!cur.glm53_thinking_support;
+      const isGlm53 = cur.selected_model_type === 'glm53';
       const updateData = { reasoning_effort: value };
       if (isGlm53) {
         updateData.genai_reasoning_effort = value;
@@ -3570,9 +3570,55 @@ Before answering, you must use your internal monologue channel.
     console.error('Failed to inject Lorebooks', e);
   }
 
+  const isGlm53 = settings.selected_model_type === 'glm53';
+  const shouldClearGlmThinking = isGlm53 && (settings.glm53_clear_thinking !== false);
+  const shouldPreserveGlmThinking = isGlm53 && (settings.glm53_clear_thinking === false);
+
+  const formatAssistantMsg = (msg) => {
+    let content = msg.original_text || msg.content || '';
+    if (shouldClearGlmThinking) {
+      content = stripThinkingTags(content);
+      return { role: 'assistant', content };
+    }
+    if (shouldPreserveGlmThinking) {
+      content = stripThinkingTags(content);
+      const res = { role: 'assistant', content };
+      if (msg.thinking) {
+        res.reasoning_content = msg.thinking;
+      }
+      return res;
+    }
+    if (settings.preserve_thinking || settings.genai_preserve_thinking) {
+      const openTag = (settings.reasoning_tag_open || '<think>').trim();
+      const closeTag = (settings.reasoning_tag_close || '</think>').trim();
+      if (msg.thinking && typeof content === 'string' && !content.includes(openTag)) {
+        content = `${openTag}\n${msg.thinking.trim()}\n${closeTag}\n\n${content}`.trim();
+      }
+    }
+    return { role: 'assistant', content };
+  };
+
   // Inject pinned first 3 messages (always present, before summaries)
   for (const msg of result.pinnedMessages) {
-    let content = msg.role === 'user' ? (msg.translated_content || msg.content) : (msg.original_text || msg.content);
+    if (msg.role === 'assistant') {
+      messages.push(formatAssistantMsg(msg));
+    } else {
+      const content = msg.translated_content || msg.content;
+      messages.push({ role: msg.role, content });
+    }
+  }
+  /* dead code
+  if (false) {
+  for (const msg of result.pinnedMessages) {
+    if (msg.role === 'assistant') {
+      messages.push(formatAssistantMsg(msg));
+    } else {
+      const content = msg.translated_content || msg.content;
+      messages.push({ role: msg.role, content });
+    }
+  }
+    /* dead code
+      let content = '';
     if (msg.role === 'assistant' && (settings.preserve_thinking || settings.genai_preserve_thinking)) {
       const openTag = (settings.reasoning_tag_open || '<think>').trim();
       const closeTag = (settings.reasoning_tag_close || '</think>').trim();
@@ -3582,6 +3628,9 @@ Before answering, you must use your internal monologue channel.
     }
     messages.push({ role: msg.role, content: content });
   }
+  }
+
+  */
 
   // Inject summary chunks in history if mode is 'history'
   if (injectionMode === 'history' && result.summaryChunks && result.summaryChunks.length > 0) {
@@ -3607,7 +3656,15 @@ Before answering, you must use your internal monologue channel.
       continue;
     }
 
-    let content = msg.role === 'user' ? (msg.translated_content || msg.content) : (msg.original_text || msg.content);
+    if (msg.role === 'assistant') {
+      messages.push(formatAssistantMsg(msg));
+    } else {
+      const content = msg.translated_content || msg.content;
+      messages.push({ role: msg.role, content });
+    }
+  }
+    /* dead code
+      let content = '';
     if (msg.role === 'assistant' && (settings.preserve_thinking || settings.genai_preserve_thinking)) {
       const openTag = (settings.reasoning_tag_open || '<think>').trim();
       const closeTag = (settings.reasoning_tag_close || '</think>').trim();
@@ -3617,7 +3674,9 @@ Before answering, you must use your internal monologue channel.
     }
     messages.push({ role: msg.role, content: content });
   }
+  }
 
+  */
   // Ensure that in continuation mode, the target assistant message is at the end of messages
   if (options.isContinuation) {
     const lastMsg = messages[messages.length - 1];
@@ -4325,7 +4384,7 @@ export async function continueAssistantMessage(msg, msgElement) {
   let hasReceivedFirstChunk = false;
 
   const { isCustomPersona, activePersona, userName } = resolveChatPersona(session);
-  const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+  const isGlm53 = settings.selected_model_type === 'glm53';
 
   // Elevate max_tokens for continuation and clamp to available context window
   const promptTokens = await api.countMessagesTokens(apiMessages);
@@ -5333,7 +5392,7 @@ Example:
 Do not include any Markdown formatting like \`\`\`json or any other text. Return strictly the raw JSON array.`
     });
 
-    const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+    const isGlm53 = settings.selected_model_type === 'glm53';
     const response = await api.chatCompletion(messages, {
       max_tokens: 1024,
       temperature: 0.7,

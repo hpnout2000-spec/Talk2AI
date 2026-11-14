@@ -1304,7 +1304,10 @@ ${skill.content}
 
   // Build history messages first so we have the array of text to count tokens
   let historyMsgs = [];
-  const isPreserveThinking = !!(settings.genai_preserve_thinking ?? settings.preserve_thinking);
+  const isGlm53 = settings.selected_model_type === 'glm53';
+  const isPreserveThinking = isGlm53
+    ? (settings.glm53_clear_thinking === false)
+    : !!(settings.genai_preserve_thinking ?? settings.preserve_thinking);
   const openTag = (settings.genai_reasoning_tag_open || settings.reasoning_tag_open || '<think>').trim();
   const closeTag = (settings.genai_reasoning_tag_close || settings.reasoning_tag_close || '</think>').trim();
   for (const e of genaiHistory) {
@@ -4383,7 +4386,7 @@ async function continueGenAIMessage(entry, el) {
     targetAssistantEntry: entry
   });
 
-  const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+  const isGlm53 = settings.selected_model_type === 'glm53';
   const promptTokens = await api.countMessagesTokens(apiMessages);
   const maxContext = Math.max(await api.getMaxContextLength(), settings.context_size || settings.prompt_token_limit || 20480);
   const availableTokens = Math.max(256, maxContext - promptTokens - 32);
@@ -8067,9 +8070,9 @@ export function initGenAIPanel() {
     function refreshGenAIThinkingEffortUI() {
       const currentSettings = settingsStore.get();
       let effort = currentSettings.genai_reasoning_effort || currentSettings.reasoning_effort || 'none';
-      const isGlm53 = currentSettings.selected_model_type === 'glm53' || !!currentSettings.glm53_thinking_support;
+      const isGlm53 = currentSettings.selected_model_type === 'glm53';
       const qwenEnabled = !isGlm53 && !!currentSettings.qwen35_thinking_support;
-      const gemmaStyleEnabled = !isGlm53 && !!(currentSettings.gemma4_support && currentSettings.change_gemma4_thinking_style);
+      const gemmaStyleEnabled = !isGlm53 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
       const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
       if (isGlm53) {
@@ -8204,9 +8207,9 @@ export function initGenAIPanel() {
         e.stopPropagation();
         const currentSettings = settingsStore.get();
         const currentEffort = currentSettings.genai_reasoning_effort || currentSettings.reasoning_effort || 'none';
-        const isGlm53 = currentSettings.selected_model_type === 'glm53' || !!currentSettings.glm53_thinking_support;
+        const isGlm53 = currentSettings.selected_model_type === 'glm53';
         const qwenEnabled = !isGlm53 && !!currentSettings.qwen35_thinking_support;
-        const gemmaStyleEnabled = !isGlm53 && !!(currentSettings.gemma4_support && currentSettings.change_gemma4_thinking_style);
+        const gemmaStyleEnabled = !isGlm53 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
         const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
         if (isGlm53) {
@@ -8242,7 +8245,7 @@ export function initGenAIPanel() {
       const value = opt.dataset.value;
       if (!value || value === 'extended') return;
       const cur = settingsStore.get();
-      const isGlm53 = cur.selected_model_type === 'glm53' || !!cur.glm53_thinking_support;
+      const isGlm53 = cur.selected_model_type === 'glm53';
       const updateData = { genai_reasoning_effort: value };
       if (isGlm53) {
         updateData.reasoning_effort = value;
@@ -8286,7 +8289,7 @@ export function initGenAIPanel() {
       preserveThoughtsToggleRow.addEventListener('click', (e) => {
         e.stopPropagation();
         const curSettings = settingsStore.get();
-        const isGlm53 = curSettings.selected_model_type === 'glm53' || !!curSettings.glm53_thinking_support;
+        const isGlm53 = curSettings.selected_model_type === 'glm53';
         if (isGlm53) return; // Cannot disable when GLM 5.3 is active
         const current = !!(curSettings.genai_preserve_thinking ?? curSettings.preserve_thinking);
         settingsStore.save({

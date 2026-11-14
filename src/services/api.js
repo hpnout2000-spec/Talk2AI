@@ -415,7 +415,7 @@ export const api = {
       if (settings.gemma4_support && options.reasoning_effort === undefined && (!effort || effort === 'none')) {
         effort = 'minimal';
       }
-      if ((settings.selected_model_type === 'glm53' || settings.glm53_thinking_support)) {
+      if (settings.selected_model_type === 'glm53') {
         if (!effort || effort === 'none' || effort === 'minimal') {
           effort = (isTool ? settings.global_tools_reasoning_effort : null) || 'max';
         } else if (effort === 'medium') {
@@ -588,7 +588,7 @@ export const api = {
         body.model = options.model;
       } else if (settings.model_name) {
         body.model = settings.model_name;
-      } else if (settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support) {
+      } else if (settings.selected_model_type === 'glm53') {
         body.model = 'glm-5.3-flash-uncensored';
       }
 
@@ -716,7 +716,7 @@ export const api = {
         body.thinking_budget = options.thinking_budget;
       }
 
-      const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+      const isGlm53 = settings.selected_model_type === 'glm53';
       if (settings.jinja_adaptive_thinking ?? true) {
         body.chat_template_kwargs = {
           enable_thinking: options.isContinuation ? false : (isGlm53 ? true : !!(effort && effort !== 'none')),
@@ -1231,7 +1231,7 @@ Keep the summary under 300 words. Write only the summary itself in ${language}, 
     ];
 
     const settings = settingsStore.get();
-    const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+    const isGlm53 = settings.selected_model_type === 'glm53';
     const reasoningEffort = isGlm53 ? (settings.global_tools_reasoning_effort || 'max') : 'none';
 
     try {
@@ -1313,7 +1313,7 @@ Please write the summary of the conversation following all mandatory rules.`;
     ];
 
     const settings = settingsStore.get();
-    const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+    const isGlm53 = settings.selected_model_type === 'glm53';
     let reasoningEffort = 'none';
     if (isGlm53) {
       reasoningEffort = settings.global_tools_reasoning_effort || 'max';
@@ -1646,7 +1646,7 @@ CRITICAL RULES:
     };
 
     const settings = settingsStore.get();
-    const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+    const isGlm53 = settings.selected_model_type === 'glm53';
     const toolEffort = isGlm53 ? (settings.global_tools_reasoning_effort || 'max') : 'none';
 
     try {

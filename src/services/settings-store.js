@@ -387,8 +387,8 @@ const DEFAULTS = {
   legacy_jinja_support: false,
   jinja_adaptive_thinking: true,
   extended_thinking: false,
-  preserve_thinking: true,
-  genai_preserve_thinking: true,
+  preserve_thinking: false,
+  genai_preserve_thinking: false,
   fix_genai_cache_hit: true,
   memory_enabled: true,
   auto_naming_enabled: false,
@@ -648,11 +648,11 @@ export const settingsStore = {
           if (!['low', 'high', 'max'].includes(settings.global_tools_reasoning_effort)) {
             settings.global_tools_reasoning_effort = 'max';
           }
-          const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+          const isGlm53 = settings.selected_model_type ? settings.selected_model_type === 'glm53' : !!settings.glm53_thinking_support;
+          settings.glm53_thinking_support = isGlm53;
           if (isGlm53) {
             settings.preserve_thinking = true;
             settings.genai_preserve_thinking = true;
-            settings.glm53_thinking_support = true;
           }
         }
       }
@@ -680,11 +680,12 @@ export const settingsStore = {
   },
 
   async save(newSettings) {
-    const isGlm53 = (newSettings.selected_model_type ?? settings.selected_model_type) === 'glm53' || !!(newSettings.glm53_thinking_support ?? settings.glm53_thinking_support);
+    const targetModel = newSettings.selected_model_type ?? settings.selected_model_type;
+    const isGlm53 = targetModel ? targetModel === 'glm53' : !!(newSettings.glm53_thinking_support ?? settings.glm53_thinking_support);
+    newSettings.glm53_thinking_support = isGlm53;
     if (isGlm53) {
       newSettings.preserve_thinking = true;
       newSettings.genai_preserve_thinking = true;
-      newSettings.glm53_thinking_support = true;
     }
     settings = { ...settings, ...newSettings };
     try {
@@ -696,7 +697,7 @@ export const settingsStore = {
   },
 
   update(key, value) {
-    const isGlm53 = settings.selected_model_type === 'glm53' || !!settings.glm53_thinking_support;
+    const isGlm53 = settings.selected_model_type ? settings.selected_model_type === 'glm53' : !!settings.glm53_thinking_support;
     if (isGlm53 && (key === 'preserve_thinking' || key === 'genai_preserve_thinking') && !value) {
       return;
     }

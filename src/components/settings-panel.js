@@ -565,20 +565,31 @@ function applyModelSelection(modelType) {
     } else {
       gemmaOptions.style.display = 'flex';
       glmOptions.style.display = 'none';
+      const gemmaCheck = document.getElementById('setting-gemma4-support');
+      if (gemmaCheck && !gemmaCheck.checked) {
+        gemmaCheck.checked = true;
+      }
+      updateGemmaSubsettingsState();
     }
   }
 
   const preserveCheck = document.getElementById('setting-preserve-thinking');
   if (preserveCheck) {
+    preserveCheck.disabled = false;
+    preserveCheck.closest('.form-group-row')?.removeAttribute('title');
+  }
+  if (false) {
     if (modelType === 'glm53') {
-      preserveCheck.checked = true;
-      preserveCheck.disabled = true;
-      preserveCheck.closest('.form-group-row')?.setAttribute('title', 'Always enabled for GLM 5.3 (Preserved Thinking)');
+
+      preserveCheck.disabled = false;
+      preserveCheck.closest('.form-group-row')?.removeAttribute('title');
     } else {
       preserveCheck.disabled = false;
       preserveCheck.closest('.form-group-row')?.removeAttribute('title');
     }
   }
+
+
 
   options.forEach(opt => {
     const isMatch = opt.dataset.model === modelType;
@@ -613,6 +624,8 @@ function initConnectionModelSelector() {
     });
   }
 
+
+
   options.forEach(opt => {
     opt.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -621,13 +634,21 @@ function initConnectionModelSelector() {
         applyModelSelection(model);
         chooseModelMenu?.classList.add('hidden');
         wrapper?.classList.remove('open');
+        const cur = settingsStore.get();
         const updateData = { selected_model_type: model };
         if (model === 'glm53') {
           updateData.glm53_thinking_support = true;
-          updateData.preserve_thinking = true;
-          updateData.genai_preserve_thinking = true;
+        } else if (model === 'gemma4') {
+          updateData.glm53_thinking_support = false;
+          updateData.gemma4_support = true;
+          if (cur.reasoning_effort === 'max') {
+            updateData.reasoning_effort = 'high';
+          }
+          if (cur.genai_reasoning_effort === 'max') {
+            updateData.genai_reasoning_effort = 'high';
+          }
         }
-        settingsStore.save({ ...settingsStore.get(), ...updateData });
+        settingsStore.save({ ...cur, ...updateData });
         if (window.refreshThinkingEffortUI) window.refreshThinkingEffortUI();
         if (window.refreshGenAIThinkingEffortUI) window.refreshGenAIThinkingEffortUI();
       }
@@ -847,7 +868,7 @@ function loadSettingsToUI() {
   checkField('setting-change-gemma4-thinking-style', settings.change_gemma4_thinking_style);
   checkField('setting-gemma4-google-thinking-preset', settings.gemma4_google_thinking_preset !== false);
   applyModelSelection(settings.selected_model_type || 'glm53');
-  checkField('setting-glm53-thinking-support', true);
+  checkField('setting-glm53-thinking-support', (settings.selected_model_type || 'glm53') === 'glm53');
   checkField('setting-glm53-clear-thinking', settings.glm53_clear_thinking !== false);
   const glmEffortLevel = ['low', 'high', 'max'].includes(settings.global_tools_reasoning_effort) ? settings.global_tools_reasoning_effort : 'max';
   document.querySelectorAll('.glm-effort-pill').forEach(pill => {
@@ -855,11 +876,11 @@ function loadSettingsToUI() {
   });
   checkField('setting-legacy-jinja-support', settings.legacy_jinja_support);
   checkField('setting-jinja-adaptive-thinking', settings.jinja_adaptive_thinking !== false);
-  const isGlm53 = (settings.selected_model_type || 'glm53') === 'glm53' || !!settings.glm53_thinking_support;
-  checkField('setting-preserve-thinking', isGlm53 ? true : settings.preserve_thinking);
+  const isGlm53 = (settings.selected_model_type || 'glm53') === 'glm53';
+  checkField('setting-preserve-thinking', settings.preserve_thinking);
   const preserveInput = document.getElementById('setting-preserve-thinking');
   if (preserveInput) {
-    preserveInput.disabled = isGlm53;
+    preserveInput.disabled = false;
   }
   checkField('setting-fix-genai-cache-hit', settings.fix_genai_cache_hit !== false);
   checkField('setting-auto-translate', settings.auto_translate);
@@ -983,13 +1004,13 @@ async function saveSettings() {
     change_gemma4_thinking_style: getChecked('setting-change-gemma4-thinking-style'),
     gemma4_google_thinking_preset: getChecked('setting-gemma4-google-thinking-preset'),
     selected_model_type: currentSelectedModelType,
-    glm53_thinking_support: true,
+    glm53_thinking_support: currentSelectedModelType === 'glm53',
     glm53_clear_thinking: getChecked('setting-glm53-clear-thinking'),
     global_tools_reasoning_effort: document.querySelector('.glm-effort-pill.active')?.dataset.level || current.global_tools_reasoning_effort || 'max',
     legacy_jinja_support: getChecked('setting-legacy-jinja-support'),
     jinja_adaptive_thinking: getChecked('setting-jinja-adaptive-thinking'),
-    preserve_thinking: currentSelectedModelType === 'glm53' ? true : getChecked('setting-preserve-thinking'),
-    genai_preserve_thinking: currentSelectedModelType === 'glm53' ? true : getChecked('setting-preserve-thinking'),
+    preserve_thinking: getChecked('setting-preserve-thinking'),
+    genai_preserve_thinking: getChecked('setting-preserve-thinking'),
     fix_genai_cache_hit: getChecked('setting-fix-genai-cache-hit'),
     auto_translate: getChecked('setting-auto-translate'),
     translate_user_messages: getChecked('setting-translate-user'),
