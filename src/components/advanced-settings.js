@@ -94,6 +94,22 @@ function updateAllToggleVisualStates() {
       }
     }
   });
+  updateJailbreakModeHints();
+}
+
+function updateJailbreakModeHints() {
+  [false, true].forEach(isGenAI => {
+    const prefix = isGenAI ? 'genai-' : '';
+    const toggle = document.getElementById(`adv-setting-${prefix}jailbreak-always`);
+    const hint = document.getElementById(`adv-${prefix}jailbreak-mode-hint`);
+    if (!hint) return;
+
+    const isAlways = !!toggle?.checked;
+    hint.textContent = isAlways
+      ? 'On — applied to every message. Type /jailbreakoff in chat to skip it once.'
+      : 'Off — applied only when you type /jailbreak in chat.';
+    hint.classList.toggle('is-jailbreak-active', isAlways);
+  });
 }
 
 export function initAdvancedSettings() {
@@ -318,6 +334,7 @@ export function initAdvancedSettings() {
   addToggleListener('adv-setting-guidance-scale-enabled', false);
   addToggleListener('adv-setting-ignore-eos', false);
   addToggleListener('adv-setting-logit-bias-enabled', false);
+  addToggleListener('adv-setting-jailbreak-always', false);
 
   addToggleListener('adv-setting-genai-min-p-enabled', true);
   addToggleListener('adv-setting-genai-adaptive-target-enabled', true);
@@ -337,6 +354,7 @@ export function initAdvancedSettings() {
   addToggleListener('adv-setting-genai-guidance-scale-enabled', true);
   addToggleListener('adv-setting-genai-ignore-eos', true);
   addToggleListener('adv-setting-genai-logit-bias-enabled', true);
+  addToggleListener('adv-setting-genai-jailbreak-always', true);
 
   const addInputListener = (id, isGenAI) => {
     const el = document.getElementById(id);
@@ -359,6 +377,7 @@ export function initAdvancedSettings() {
   addInputListener('adv-setting-negative-prompt', false);
   addInputListener('adv-setting-banned-strings', false);
   addInputListener('adv-setting-logit-bias', false);
+  addInputListener('adv-setting-jailbreak-prefill', false);
   addInputListener('adv-setting-instruct-template-select', false);
   addInputListener('adv-setting-context-template-select', false);
 
@@ -369,6 +388,7 @@ export function initAdvancedSettings() {
   addInputListener('adv-setting-genai-negative-prompt', true);
   addInputListener('adv-setting-genai-banned-strings', true);
   addInputListener('adv-setting-genai-logit-bias', true);
+  addInputListener('adv-setting-genai-jailbreak-prefill', true);
   addInputListener('adv-setting-genai-instruct-template-select', true);
   addInputListener('adv-setting-genai-context-template-select', true);
   const genaiSysPromptEl = document.getElementById('adv-setting-genai-system-prompt');
@@ -747,12 +767,22 @@ function loadSettingsToUI() {
   const reasoningClose = document.getElementById('adv-setting-reasoning-close');
   if (reasoningClose) reasoningClose.value = currentSettings.reasoning_tag_close || '</think>';
 
+  const jailbreakAlways = document.getElementById('adv-setting-jailbreak-always');
+  if (jailbreakAlways) jailbreakAlways.checked = !!currentSettings.jailbreak_always;
+  const jailbreakPrefill = document.getElementById('adv-setting-jailbreak-prefill');
+  if (jailbreakPrefill) jailbreakPrefill.value = currentSettings.jailbreak_prefill || '';
+
   const genaiForceReasoning = document.getElementById('adv-setting-genai-force-reasoning');
   if (genaiForceReasoning) genaiForceReasoning.checked = !!currentSettings.genai_force_reasoning;
   const genaiReasoningOpen = document.getElementById('adv-setting-genai-reasoning-open');
   if (genaiReasoningOpen) genaiReasoningOpen.value = currentSettings.genai_reasoning_tag_open || '<think>';
   const genaiReasoningClose = document.getElementById('adv-setting-genai-reasoning-close');
   if (genaiReasoningClose) genaiReasoningClose.value = currentSettings.genai_reasoning_tag_close || '</think>';
+
+  const genaiJailbreakAlways = document.getElementById('adv-setting-genai-jailbreak-always');
+  if (genaiJailbreakAlways) genaiJailbreakAlways.checked = !!currentSettings.genai_jailbreak_always;
+  const genaiJailbreakPrefill = document.getElementById('adv-setting-genai-jailbreak-prefill');
+  if (genaiJailbreakPrefill) genaiJailbreakPrefill.value = currentSettings.genai_jailbreak_prefill || '';
 
   if (aiCommentsPromptInput) {
     aiCommentsPromptInput.value = currentSettings.ai_comments_prompt || "";
@@ -1449,6 +1479,8 @@ function applyGenerationPreset(presetId, isGenAI) {
     if (document.getElementById('adv-setting-genai-force-reasoning')) document.getElementById('adv-setting-genai-force-reasoning').checked = source.force_reasoning ?? false;
     if (document.getElementById('adv-setting-genai-reasoning-open')) document.getElementById('adv-setting-genai-reasoning-open').value = source.reasoning_tag_open || '<think>';
     if (document.getElementById('adv-setting-genai-reasoning-close')) document.getElementById('adv-setting-genai-reasoning-close').value = source.reasoning_tag_close || '</think>';
+    if (document.getElementById('adv-setting-genai-jailbreak-always')) document.getElementById('adv-setting-genai-jailbreak-always').checked = source.jailbreak_always ?? false;
+    if (document.getElementById('adv-setting-genai-jailbreak-prefill')) document.getElementById('adv-setting-genai-jailbreak-prefill').value = source.jailbreak_prefill || '';
     
     const genaiDryEnabled = source.dry_multiplier_enabled ?? false;
     if (document.getElementById('adv-setting-genai-dry-enabled')) {
@@ -1508,6 +1540,8 @@ function applyGenerationPreset(presetId, isGenAI) {
     if (document.getElementById('adv-setting-force-reasoning')) document.getElementById('adv-setting-force-reasoning').checked = source.force_reasoning ?? false;
     if (document.getElementById('adv-setting-reasoning-open')) document.getElementById('adv-setting-reasoning-open').value = source.reasoning_tag_open || '<think>';
     if (document.getElementById('adv-setting-reasoning-close')) document.getElementById('adv-setting-reasoning-close').value = source.reasoning_tag_close || '</think>';
+    if (document.getElementById('adv-setting-jailbreak-always')) document.getElementById('adv-setting-jailbreak-always').checked = source.jailbreak_always ?? false;
+    if (document.getElementById('adv-setting-jailbreak-prefill')) document.getElementById('adv-setting-jailbreak-prefill').value = source.jailbreak_prefill || '';
     
     const dryEnabled = source.dry_multiplier_enabled ?? false;
     if (document.getElementById('adv-setting-dry-enabled')) {
@@ -1560,6 +1594,8 @@ function saveAsNewGenerationPreset(isGenAI) {
     preset.force_reasoning = document.getElementById('adv-setting-genai-force-reasoning')?.checked ?? false;
     preset.reasoning_tag_open = document.getElementById('adv-setting-genai-reasoning-open')?.value || '<think>';
     preset.reasoning_tag_close = document.getElementById('adv-setting-genai-reasoning-close')?.value || '</think>';
+    preset.jailbreak_always = document.getElementById('adv-setting-genai-jailbreak-always')?.checked ?? false;
+    preset.jailbreak_prefill = document.getElementById('adv-setting-genai-jailbreak-prefill')?.value || '';
     preset.dry_multiplier_enabled = document.getElementById('adv-setting-genai-dry-enabled')?.checked ?? false;
     preset.dry_multiplier = parseFloat(document.getElementById('adv-setting-genai-dry-multiplier').value);
     preset.dry_base = parseFloat(document.getElementById('adv-setting-genai-dry-base').value);
@@ -1597,6 +1633,8 @@ function saveAsNewGenerationPreset(isGenAI) {
     preset.force_reasoning = document.getElementById('adv-setting-force-reasoning')?.checked ?? false;
     preset.reasoning_tag_open = document.getElementById('adv-setting-reasoning-open')?.value || '<think>';
     preset.reasoning_tag_close = document.getElementById('adv-setting-reasoning-close')?.value || '</think>';
+    preset.jailbreak_always = document.getElementById('adv-setting-jailbreak-always')?.checked ?? false;
+    preset.jailbreak_prefill = document.getElementById('adv-setting-jailbreak-prefill')?.value || '';
     preset.dry_multiplier_enabled = document.getElementById('adv-setting-dry-enabled')?.checked ?? false;
     preset.dry_multiplier = parseFloat(document.getElementById('adv-setting-dry-multiplier').value);
     preset.dry_base = parseFloat(document.getElementById('adv-setting-dry-base').value);
@@ -1836,6 +1874,8 @@ function updateActiveGenerationPreset(isGenAI) {
     target.force_reasoning = document.getElementById('adv-setting-genai-force-reasoning')?.checked ?? false;
     target.reasoning_tag_open = document.getElementById('adv-setting-genai-reasoning-open')?.value || '<think>';
     target.reasoning_tag_close = document.getElementById('adv-setting-genai-reasoning-close')?.value || '</think>';
+    target.jailbreak_always = document.getElementById('adv-setting-genai-jailbreak-always')?.checked ?? false;
+    target.jailbreak_prefill = document.getElementById('adv-setting-genai-jailbreak-prefill')?.value || '';
     target.dry_multiplier_enabled = document.getElementById('adv-setting-genai-dry-enabled')?.checked ?? false;
     target.dry_multiplier = parseFloat(document.getElementById('adv-setting-genai-dry-multiplier').value);
     target.dry_base = parseFloat(document.getElementById('adv-setting-genai-dry-base').value);
@@ -1892,6 +1932,8 @@ function updateActiveGenerationPreset(isGenAI) {
     target.force_reasoning = document.getElementById('adv-setting-force-reasoning')?.checked ?? false;
     target.reasoning_tag_open = document.getElementById('adv-setting-reasoning-open')?.value || '<think>';
     target.reasoning_tag_close = document.getElementById('adv-setting-reasoning-close')?.value || '</think>';
+    target.jailbreak_always = document.getElementById('adv-setting-jailbreak-always')?.checked ?? false;
+    target.jailbreak_prefill = document.getElementById('adv-setting-jailbreak-prefill')?.value || '';
     target.dry_multiplier_enabled = document.getElementById('adv-setting-dry-enabled')?.checked ?? false;
     target.dry_multiplier = parseFloat(document.getElementById('adv-setting-dry-multiplier').value);
     target.dry_base = parseFloat(document.getElementById('adv-setting-dry-base').value);
@@ -2013,10 +2055,14 @@ async function saveAll() {
     force_reasoning: activeStdPreset?.force_reasoning ?? (document.getElementById('adv-setting-force-reasoning') ? document.getElementById('adv-setting-force-reasoning').checked : !!currentSettings.force_reasoning),
     reasoning_tag_open: activeStdPreset?.reasoning_tag_open ?? (document.getElementById('adv-setting-reasoning-open') ? document.getElementById('adv-setting-reasoning-open').value : (currentSettings.reasoning_tag_open || '<think>')),
     reasoning_tag_close: activeStdPreset?.reasoning_tag_close ?? (document.getElementById('adv-setting-reasoning-close') ? document.getElementById('adv-setting-reasoning-close').value : (currentSettings.reasoning_tag_close || '</think>')),
+    jailbreak_always: activeStdPreset?.jailbreak_always ?? (document.getElementById('adv-setting-jailbreak-always') ? document.getElementById('adv-setting-jailbreak-always').checked : !!currentSettings.jailbreak_always),
+    jailbreak_prefill: activeStdPreset?.jailbreak_prefill ?? (document.getElementById('adv-setting-jailbreak-prefill') ? document.getElementById('adv-setting-jailbreak-prefill').value : (currentSettings.jailbreak_prefill || '')),
 
     genai_force_reasoning: activeGenAIPreset?.force_reasoning ?? (document.getElementById('adv-setting-genai-force-reasoning') ? document.getElementById('adv-setting-genai-force-reasoning').checked : !!currentSettings.genai_force_reasoning),
     genai_reasoning_tag_open: activeGenAIPreset?.reasoning_tag_open ?? (document.getElementById('adv-setting-genai-reasoning-open') ? document.getElementById('adv-setting-genai-reasoning-open').value : (currentSettings.genai_reasoning_tag_open || '<think>')),
     genai_reasoning_tag_close: activeGenAIPreset?.reasoning_tag_close ?? (document.getElementById('adv-setting-genai-reasoning-close') ? document.getElementById('adv-setting-genai-reasoning-close').value : (currentSettings.genai_reasoning_tag_close || '</think>')),
+    genai_jailbreak_always: activeGenAIPreset?.jailbreak_always ?? (document.getElementById('adv-setting-genai-jailbreak-always') ? document.getElementById('adv-setting-genai-jailbreak-always').checked : !!currentSettings.genai_jailbreak_always),
+    genai_jailbreak_prefill: activeGenAIPreset?.jailbreak_prefill ?? (document.getElementById('adv-setting-genai-jailbreak-prefill') ? document.getElementById('adv-setting-genai-jailbreak-prefill').value : (currentSettings.genai_jailbreak_prefill || '')),
 
     
     completion_mode: activeStdPreset?.completion_mode || document.getElementById('adv-setting-completion-mode')?.value || 'chat_completion',
@@ -2926,6 +2972,8 @@ async function handleImportPresetFile(file) {
           force_reasoning: d.include_reasoning !== undefined ? !!d.include_reasoning : !!d.force_reasoning,
           reasoning_tag_open: d.reasoning_tag_open || '<think>',
           reasoning_tag_close: d.reasoning_tag_close || '</think>',
+          jailbreak_always: !!d.jailbreak_always,
+          jailbreak_prefill: typeof d.jailbreak_prefill === 'string' ? d.jailbreak_prefill : '',
 
           // DRY
           dry_multiplier_enabled: d.dry_multiplier !== undefined ? parseFloat(d.dry_multiplier) > 0 : !!d.dry_multiplier_enabled,
@@ -3043,6 +3091,8 @@ async function handleImportPresetFile(file) {
         force_reasoning: activeGenPreset.force_reasoning,
         reasoning_tag_open: activeGenPreset.reasoning_tag_open,
         reasoning_tag_close: activeGenPreset.reasoning_tag_close,
+        jailbreak_always: activeGenPreset.jailbreak_always,
+        jailbreak_prefill: activeGenPreset.jailbreak_prefill,
         dry_multiplier_enabled: activeGenPreset.dry_multiplier_enabled,
         dry_multiplier: activeGenPreset.dry_multiplier,
         dry_base: activeGenPreset.dry_base,

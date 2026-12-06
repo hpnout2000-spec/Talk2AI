@@ -689,7 +689,7 @@
                   <span class="c-layer c-layer--4"></span>
                   <span class="c-layer c-layer--5"></span>
                 </div>
-                <textarea id="message-input" class="message-input" placeholder="Type your message..." rows="1"></textarea>
+                <textarea id="message-input" class="message-input" placeholder="Type / for commands" rows="1"></textarea>
               </div>
 
               <!-- Stacked Spacer (flex spacer between Features and Send in stacked mode) -->
@@ -1455,7 +1455,7 @@
           <!-- Reply Quote Container (Cloud pill above input area) -->
           <div id="genai-reply-quote-container" class="hidden" style="margin-bottom: 8px; display: flex; align-items: center; justify-content: center; max-width: 960px; margin-left: auto; margin-right: auto; width: 100%; position: relative; z-index: 15;"></div>
           <div class="input-container">
-            <textarea id="genai-input" class="message-input" placeholder="Ask GenAI anything..." rows="1"></textarea>
+            <textarea id="genai-input" class="message-input" placeholder="Type / for commands" rows="1"></textarea>
 
             <div class="input-bottom-row">
               <div class="input-bottom-left">
@@ -2563,6 +2563,14 @@
                 </div>
               </button>
               <div id="choose-model-menu" class="choose-model-menu hidden">
+                <button type="button" class="choose-model-option" data-model="none">
+                  <div class="choose-model-option-left">
+                    <span class="choose-model-title">None</span>
+                  </div>
+                  <svg class="choose-model-check hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                </button>
                 <button type="button" class="choose-model-option" data-model="gemma4">
                   <div class="choose-model-option-left">
                     <span class="choose-model-title">Gemma 4</span>
@@ -4855,6 +4863,31 @@
                       </div>
                     </div>
 
+                    <!-- Card 7: Jailbreak (Full Width) -->
+                    <div class="sampler-card sampler-card-full">
+                      <div class="sampler-card-header">
+                        <h4 class="sampler-card-title">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+                          <span>Jailbreak</span>
+                        </h4>
+                      </div>
+
+                      <div style="display: flex; flex-direction: column; gap: 8px;">
+                        <div class="sampler-label-wrap">
+                          <label for="adv-setting-jailbreak-always" style="font-weight: 600;">Always Apply Prefill</label>
+                          <label class="toggle-switch">
+                            <input type="checkbox" id="adv-setting-jailbreak-always" />
+                            <span class="toggle-slider"></span>
+                          </label>
+                        </div>
+                        <div>
+                          <label for="adv-setting-jailbreak-prefill" style="font-size: 11px; color: var(--text-tertiary);">Prefill</label>
+                          <textarea id="adv-setting-jailbreak-prefill" class="textarea-premium" style="min-height: 54px; font-family: monospace; font-size: 11px; width: 100%; box-sizing: border-box;" placeholder="Text injected as an assistant message before generation..."></textarea>
+                          <p class="sampler-hint" id="adv-jailbreak-mode-hint">Off — applied only when you type /jailbreak in chat.</p>
+                        </div>
+                      </div>
+                    </div>
+
                   </div>
                 </div>
 
@@ -5497,6 +5530,31 @@
                             <textarea id="adv-setting-genai-logit-bias" class="textarea-premium" style="min-height: 54px; font-family: monospace; font-size: 11px; width: 100%; box-sizing: border-box;" placeholder='JSON {"68754": -100} or ST format [{"text":"68754","value":-100}] or 68754:-100, 39041:-100'></textarea>
                             <p class="sampler-hint">Biases token selection probability (-100 to 100).</p>
                           </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- Card 7: Jailbreak (Full Width) -->
+                    <div class="sampler-card sampler-card-full">
+                      <div class="sampler-card-header">
+                        <h4 class="sampler-card-title">
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/></svg>
+                          <span>Jailbreak</span>
+                        </h4>
+                      </div>
+
+                      <div style="display: flex; flex-direction: column; gap: 8px;">
+                        <div class="sampler-label-wrap">
+                          <label for="adv-setting-genai-jailbreak-always" style="font-weight: 600;">Always Apply Prefill</label>
+                          <label class="toggle-switch">
+                            <input type="checkbox" id="adv-setting-genai-jailbreak-always" />
+                            <span class="toggle-slider"></span>
+                          </label>
+                        </div>
+                        <div>
+                          <label for="adv-setting-genai-jailbreak-prefill" style="font-size: 11px; color: var(--text-tertiary);">Prefill</label>
+                          <textarea id="adv-setting-genai-jailbreak-prefill" class="textarea-premium" style="min-height: 54px; font-family: monospace; font-size: 11px; width: 100%; box-sizing: border-box;" placeholder="Text injected as an assistant message before generation..."></textarea>
+                          <p class="sampler-hint" id="adv-genai-jailbreak-mode-hint">Off — applied only when you type /jailbreak in chat.</p>
                         </div>
                       </div>
                     </div>

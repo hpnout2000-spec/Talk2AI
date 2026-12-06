@@ -22,6 +22,8 @@ import { gelbooruApi } from '../services/gelbooru-api.js';
 import { openWindow, closeWindow, showToast } from '../main.js';
 import { localSyncService } from '../services/local-sync-service.js';
 import { genaiEmbeddingsStore } from './genai-embeddings-store.js';
+import { parseJailbreakCommand, resolveJailbreakPrefill, getJailbreakSlashCommands, getJailbreakSettings } from '../utils/jailbreak.js';
+import { attachSlashCommandMenu } from '../utils/slash-command-menu.js';
 async function invokeTauri(cmd, args = {}) {
   if (localSyncService.isClientMode) {
     if (cmd === 'save_genai_history') {
@@ -1001,6 +1003,32 @@ function stripSuggestions(text) {
   return text.replace(jsonBlockRegex, '').trim();
 }
 
+function buildGenAIAssistantPrefill(settings, jailbreakOverride = null) {
+  let prefill = '';
+  if (settings.genai_force_reasoning && settings.genai_reasoning_tag_open) {
+    prefill += unescapeString(settings.genai_reasoning_tag_open);
+  } else if (settings.gemma4_support && (!settings.genai_reasoning_effort || settings.genai_reasoning_effort === 'none')) {
+    let openTag = settings.genai_reasoning_tag_open || '<|think|>';
+    let closeTag = settings.genai_reasoning_tag_close || '</|think|>';
+    if (settings.change_gemma4_thinking_style) {
+      openTag = '<|channel>thought';
+      closeTag = '<channel|>';
+    }
+    prefill += `${openTag}\n${closeTag}`;
+  }
+
+  const jailbreakPrefill = resolveJailbreakPrefill(settings, jailbreakOverride, true);
+  if (jailbreakPrefill) {
+    const jb = unescapeString(jailbreakPrefill);
+    if (prefill && jb.startsWith(prefill)) {
+      prefill = jb;
+    } else {
+      prefill += jb;
+    }
+  }
+  return prefill;
+}
+
 async function buildApiMessages(extraUserInstruction = null, skipSmartContextOverride = false, options = {}) {
   const settings = settingsStore.get();
   const maxContext = await api.getMaxContextLength();
@@ -1808,18 +1836,11 @@ Before answering, you must use your internal monologue channel.
 
   const finalMessages = [{ role: 'system', content: systemContent }, ...historyMsgs];
 
-  // FORCE REASONING PREFILL
+  // ASSISTANT PREFILL (reasoning + jailbreak) — single assistant message
   if (!options.isContinuation) {
-    if (settings.genai_force_reasoning && settings.genai_reasoning_tag_open) {
-      finalMessages.push({ role: 'assistant', content: unescapeString(settings.genai_reasoning_tag_open) });
-    } else if (settings.gemma4_support && (!settings.genai_reasoning_effort || settings.genai_reasoning_effort === 'none')) {
-      let openTag = settings.genai_reasoning_tag_open || '<|think|>';
-      let closeTag = settings.genai_reasoning_tag_close || '</|think|>';
-      if (settings.change_gemma4_thinking_style) {
-        openTag = '<|channel>thought';
-        closeTag = '<channel|>';
-      }
-      finalMessages.push({ role: 'assistant', content: `${openTag}\n${closeTag}` });
+    const prefill = buildGenAIAssistantPrefill(settings, options.jailbreakOverride ?? null);
+    if (prefill) {
+      finalMessages.push({ role: 'assistant', content: prefill });
     }
   }
 
@@ -5243,7 +5264,7 @@ function injectActiveChatSystemNoticeIfNeeded() {
   }
 }
 
-async function streamGenAI(extraUserInstruction = null, _continuationEntry = null, _continuationBubble = null) {
+async function streamGenAI(extraUserInstruction = null, _continuationEntry = null, _continuationBubble = null, jailbreakOverride = null) {
   if (isGenerating && !extraUserInstruction) return;
   isGenerating = true;
   setGenAIActionState('stop');
@@ -5270,8 +5291,8 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
   // In Extended mode, Phase 1 (maxPhase = 1) is the initial command generation phase without deep thinking.
   // We want to skip Smart Context in Phase 1, but keep it in Phase 2.
   // Thus, we pre-build baseApiMessages without SC, and baseApiMessagesWithSC with SC.
-  let baseApiMessages = await buildApiMessages(extraUserInstruction, isMaxThinking);
-  let baseApiMessagesWithSC = isMaxThinking ? await buildApiMessages(extraUserInstruction, false) : null;
+  let baseApiMessages = await buildApiMessages(extraUserInstruction, isMaxThinking, { jailbreakOverride });
+  let baseApiMessagesWithSC = isMaxThinking ? await buildApiMessages(extraUserInstruction, false, { jailbreakOverride }) : null;
 
   let assistantEntry, bubbleEl;
   if (_continuationEntry && _continuationBubble) {
@@ -5415,7 +5436,7 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
     }
 
     const settings = settingsStore.get();
-    let fullText = (settings.genai_force_reasoning && settings.genai_reasoning_tag_open) ? unescapeString(settings.genai_reasoning_tag_open) : '';
+    let fullText = _continuationEntry ? '' : buildGenAIAssistantPrefill(settings, jailbreakOverride);
     let thinkingTextGenai = '';
     let thinkingActiveGenai = false;
     let thinkingStartTime = Date.now();
@@ -7690,8 +7711,15 @@ function initGenAIReplySelection() {
 
 // ─── Send User Message ───────────────────────────────────────────────
 async function sendUserMessage() {
-  const rawText = inputEl.value.trim();
-  if (!rawText && !activeReplyQuote) return;
+  const parsedInput = parseJailbreakCommand(inputEl.value.trim());
+  const rawText = parsedInput.text.trim();
+  const jailbreakOverride = parsedInput.override;
+  if (!rawText && !activeReplyQuote) {
+    if (jailbreakOverride !== null) {
+      showToast('Type a message after the slash command', 'info');
+    }
+    return;
+  }
   if (isGenerating) {
     if (!abortController) {
       console.warn('[GenAI] Recovered from stale isGenerating state');
@@ -7784,7 +7812,7 @@ async function sendUserMessage() {
     saveHistory();
   }
 
-  await streamGenAI();
+  await streamGenAI(null, null, null, jailbreakOverride);
 }
 
 // ─── Send Programmatic User Message ──────────────────────────────────
@@ -7913,6 +7941,9 @@ export function syncBrushButton() {
 export function initGenAIPanel() {
   messagesEl = document.getElementById('genai-messages');
   inputEl = document.getElementById('genai-input');
+  attachSlashCommandMenu(inputEl, () => (
+    getJailbreakSlashCommands(getJailbreakSettings(settingsStore.get(), true).always)
+  ));
   sendBtn = document.getElementById('btn-genai-send');
   stopBtn = document.getElementById('btn-genai-stop');
   clearBtn = document.getElementById('btn-genai-clear'); // Replaced by menu, can be null

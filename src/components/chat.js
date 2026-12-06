@@ -34,6 +34,8 @@ import { generateImageComfyUI } from '../services/comfyui-service.js';
 import { initLorebookButtons, renderLorebookEditorList } from './lorebook-ui.js';
 import { parseMessageExamples } from '../utils/message-examples-parser.js';
 import { replaceCharUserMacros } from '../utils/text-completion-formatter.js';
+import { parseJailbreakCommand, resolveJailbreakPrefill, getJailbreakSlashCommands, getJailbreakSettings } from '../utils/jailbreak.js';
+import { attachSlashCommandMenu } from '../utils/slash-command-menu.js';
 // Lazy notify GenAI panel when a response arrives (avoids circular import)
 function notifyGenAI(response, characterName) {
   import('../components/genai-panel.js').then(m => m.notifyGenAIResponse(response, characterName)).catch(() => { });
@@ -528,6 +530,9 @@ export function initChat() {
     }
   });
   messageInput = document.getElementById('message-input');
+  attachSlashCommandMenu(messageInput, () => (
+    getJailbreakSlashCommands(getJailbreakSettings(settingsStore.get(), false).always)
+  ));
   btnSend = document.getElementById('btn-send');
   btnStop = document.getElementById('btn-stop');
   emptyState = document.getElementById('empty-state');
@@ -2287,7 +2292,9 @@ async function performStreamingTranslation(contentEl, textToTranslate, targetLan
 // ─── Send Message ───────────────────────────────────────────────────
 
 async function sendMessage() {
-  const content = messageInput.value.trim();
+  const parsedInput = parseJailbreakCommand(messageInput.value.trim());
+  const content = parsedInput.text.trim();
+  const jailbreakOverride = parsedInput.override;
 
   if (appState.isGenerating) {
     if (!appState.abortController) {
@@ -2318,6 +2325,11 @@ async function sendMessage() {
   }
 
   let session = appState.currentChat;
+
+  if (jailbreakOverride !== null && !content) {
+    showToast('Type a message after the slash command', 'info');
+    return;
+  }
 
   if (!content) {
     // If input is empty, check if we should regenerate (last message is user)
@@ -2367,7 +2379,7 @@ async function sendMessage() {
   setChatActionState('stop');
 
   // Build messages array for API (will use translated_content for user messages if available)
-  const apiMessages = await buildApiMessages(character, session);
+  const apiMessages = await buildApiMessages(character, session, { jailbreakOverride });
 
   // Update UI context indicator instantly using the now-warmed cache
   updateContextIndicator(true);
@@ -2381,7 +2393,7 @@ async function sendMessage() {
     bubbleEl.classList.add('thinking-only');
   }
 
-  let fullResponse = (settings.force_reasoning && settings.reasoning_tag_open) ? unescapeString(settings.reasoning_tag_open) : '';
+  let fullResponse = buildCharacterAssistantPrefill(settings, jailbreakOverride);
   let thinkingText = '';    // accumulated thinking from delta.reasoning_content
   let isStreaming = true;   // true while generation is in progress
   let hasReceivedFirstChunk = false; // tracks if anything has arrived yet
@@ -3385,6 +3397,33 @@ async function computeContextAndTrimHistory(character, session, signal = null) {
 
 // ─── Build API Messages ─────────────────────────────────────────────
 
+function buildCharacterAssistantPrefill(settings, jailbreakOverride = null) {
+  let prefill = '';
+  if (settings.force_reasoning && settings.reasoning_tag_open) {
+    prefill += unescapeString(settings.reasoning_tag_open);
+  } else if (settings.gemma4_support && (!settings.reasoning_effort || settings.reasoning_effort === 'none')) {
+    let openTag = settings.reasoning_tag_open || '<|think|>';
+    let closeTag = settings.reasoning_tag_close || '</|think|>';
+    if (settings.change_gemma4_thinking_style) {
+      openTag = '<|channel|>thought';
+      closeTag = '<channel|>';
+    }
+    prefill += `${openTag}\n${closeTag}`;
+  }
+
+  const jailbreakPrefill = resolveJailbreakPrefill(settings, jailbreakOverride, false);
+  if (jailbreakPrefill) {
+    const jb = unescapeString(jailbreakPrefill);
+    // Avoid duplicating the opening tag when both sources provide it.
+    if (prefill && jb.startsWith(prefill)) {
+      prefill = jb;
+    } else {
+      prefill += jb;
+    }
+  }
+  return prefill;
+}
+
 async function buildApiMessages(character, session, options = {}) {
   if (!character || !session) return [];
 
@@ -3737,18 +3776,11 @@ Before answering, you must use your internal monologue channel.
     messages.push({ role: 'system', content: phiContent });
   }
 
-  // FORCE REASONING PREFILL
+  // ASSISTANT PREFILL (reasoning + jailbreak) — single assistant message
   if (!options.isContinuation) {
-    if (settings.force_reasoning && settings.reasoning_tag_open) {
-      messages.push({ role: 'assistant', content: unescapeString(settings.reasoning_tag_open) });
-    } else if (settings.gemma4_support && (!settings.reasoning_effort || settings.reasoning_effort === 'none')) {
-      let openTag = settings.reasoning_tag_open || '<|think|>';
-      let closeTag = settings.reasoning_tag_close || '</|think|>';
-      if (settings.change_gemma4_thinking_style) {
-        openTag = '<|channel|>thought';
-        closeTag = '<channel|>';
-      }
-      messages.push({ role: 'assistant', content: `${openTag}\n${closeTag}` });
+    const prefill = buildCharacterAssistantPrefill(settings, options.jailbreakOverride ?? null);
+    if (prefill) {
+      messages.push({ role: 'assistant', content: prefill });
     }
   }
 
@@ -4807,7 +4839,7 @@ async function triggerAssistantGeneration() {
     bubbleEl.classList.add('thinking-only');
   }
 
-  let fullResponse = (settings.force_reasoning && settings.reasoning_tag_open) ? unescapeString(settings.reasoning_tag_open) : '';
+  let fullResponse = buildCharacterAssistantPrefill(settings, null);
   let thinkingText2 = '';  // accumulated from delta.reasoning_content
   let isStreaming2 = true;
   let hasReceivedFirstChunk2 = false;
