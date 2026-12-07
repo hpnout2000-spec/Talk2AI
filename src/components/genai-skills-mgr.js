@@ -4,6 +4,7 @@
 
 import { skillsStore } from '../services/skills-store.js';
 import { showToast, showConfirm, openWindow, closeWindow } from '../main.js';
+import { openSettingsView } from './settings-panel.js';
 import { escapeHtml } from '../utils/helpers.js';
 
 let expandedFilename = null;
@@ -22,12 +23,12 @@ export function initGenAISkillsMgr() {
     return;
   }
 
-  // Open modal
+  // Open inside Settings Float & Morph (level 2 under GenAI)
   if (btnOpen) {
     btnOpen.addEventListener('click', () => {
       expandedFilename = null;
-      openWindow(modal);
       renderSkills();
+      openSettingsView('genai-skills');
     });
   }
 

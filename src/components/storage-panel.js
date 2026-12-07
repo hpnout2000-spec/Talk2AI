@@ -10,6 +10,7 @@ import { lorebookStore } from '../services/lorebook-store.js';
 import { albumStore } from '../services/album-store.js';
 import { renderCharacterList } from './character-panel.js';
 import { showToast, showConfirm } from '../main.js';
+import { openSettingsView, popSettingsView, getCurrentSettingsView, registerSettingsViewHook } from './settings-panel.js';
 
 let cleanupList = [];
 let activeCategory = 'all'; // 'all', 'chars', 'chats', 'groups', 'games', 'genai', 'lorebooks', 'albums', 'images'
@@ -17,31 +18,58 @@ let searchQuery = '';
 let quickFilter = 'all'; // 'all', 'empty', 'old'
 let currentlyInspectedItem = null;
 
+function setCleanupButtonState(label, { disabled, danger } = {}) {
+  const btn = document.getElementById('btn-storage-cleanup');
+  if (!btn) return;
+  if (typeof disabled === 'boolean') btn.disabled = disabled;
+  if (typeof danger === 'boolean') btn.classList.toggle('is-danger', danger);
+  const labelSpan = btn.querySelector('.btn-storage-cleanup-label');
+  if (labelSpan) {
+    labelSpan.textContent = label;
+  } else {
+    btn.textContent = label;
+  }
+}
+
 export function initStorageSettings() {
   const modal = document.getElementById('modal-settings-storage');
-  if (!modal) return;
+  const morphView = document.querySelector('#settings-panel .settings-morph-view[data-view="storage"]');
+  if (!modal && !morphView) return;
 
-  const observer = new MutationObserver((mutations) => {
-    mutations.forEach((mutation) => {
-      if (mutation.type === 'attributes' && mutation.attributeName === 'class') {
-        if (!modal.classList.contains('hidden')) {
-          activeCategory = 'all';
-          searchQuery = '';
-          quickFilter = 'all';
-          
-          const searchInput = document.getElementById('storage-search-input');
-          if (searchInput) searchInput.value = '';
+  const onStorageOpen = () => {
+    activeCategory = 'all';
+    searchQuery = '';
+    quickFilter = 'all';
 
-          document.querySelectorAll('.storage-quick-pill').forEach(btn => btn.classList.remove('active'));
-          
-          updateTabUI();
-          refreshStorageStats();
-        }
-      }
-    });
+    const searchInput = document.getElementById('storage-search-input');
+    if (searchInput) searchInput.value = '';
+
+    document.querySelectorAll('.storage-quick-pill').forEach(btn => btn.classList.remove('active'));
+
+    updateTabUI();
+    refreshStorageStats();
+  };
+
+  registerSettingsViewHook('storage', { onEnter: onStorageOpen });
+  registerSettingsViewHook('storage-inspect', {
+    onLeave: () => {
+      currentlyInspectedItem = null;
+    }
   });
-  
-  observer.observe(modal, { attributes: true });
+
+  if (modal) {
+    const observer = new MutationObserver((mutations) => {
+      mutations.forEach((mutation) => {
+        if (mutation.type === 'attributes' && mutation.attributeName === 'class') {
+          if (!modal.classList.contains('hidden')) {
+            onStorageOpen();
+          }
+        }
+      });
+    });
+
+    observer.observe(modal, { attributes: true });
+  }
 
   const btnCleanup = document.getElementById('btn-storage-cleanup');
   if (btnCleanup) {
@@ -145,10 +173,10 @@ export function initStorageSettings() {
     listEl.addEventListener('scroll', updateScrollOverlays);
   }
 
-  // Smart Scroll Delegation: Redirect scroll events from static modal regions to the list
-  const modalBody = modal.querySelector('.modal-body');
-  if (modalBody && listEl) {
-    modalBody.addEventListener('wheel', (e) => {
+  // Smart Scroll Delegation: Redirect scroll events from static regions to the list
+  const scrollHost = morphView || modal?.querySelector('.modal-body');
+  if (scrollHost && listEl) {
+    scrollHost.addEventListener('wheel', (e) => {
       if (listEl.contains(e.target) || e.target === listEl) return;
       listEl.scrollTop += e.deltaY;
       e.preventDefault();
@@ -173,7 +201,11 @@ function initInspectModal() {
   const btnDelete = document.getElementById('btn-storage-inspect-delete');
 
   const closeInspect = () => {
-    if (inspectModal) inspectModal.classList.add('hidden');
+    if (getCurrentSettingsView() === 'storage-inspect') {
+      popSettingsView();
+    } else if (inspectModal) {
+      inspectModal.classList.add('hidden');
+    }
     currentlyInspectedItem = null;
   };
 
@@ -196,9 +228,8 @@ function initInspectModal() {
 }
 
 function openStorageItemInspector(item) {
-  const inspectModal = document.getElementById('modal-storage-inspect');
   const inspectBody = document.getElementById('storage-inspect-body');
-  if (!inspectModal || !inspectBody) return;
+  if (!inspectBody) return;
 
   currentlyInspectedItem = item;
 
@@ -253,7 +284,7 @@ function openStorageItemInspector(item) {
     </div>
   `;
 
-  inspectModal.classList.remove('hidden');
+  openSettingsView('storage-inspect');
 }
 
 function updateScrollOverlays() {
@@ -320,12 +351,7 @@ async function refreshStorageStats() {
     listEl.innerHTML = '<div id="storage-cleanup-stats" style="font-size: 0.85rem; font-weight: 500; color: var(--text-tertiary); text-align: center; padding: 40px 0;">Scanning application database...</div>';
   }
   
-  const btnCleanup = document.getElementById('btn-storage-cleanup');
-  if (btnCleanup) {
-    btnCleanup.disabled = true;
-    btnCleanup.textContent = 'Select items to delete';
-    btnCleanup.style.background = 'var(--bg-primary)';
-  }
+  setCleanupButtonState('Select items to delete', { disabled: true, danger: false });
   
   let charsSize = 0;
   let chatsSize = 0;
@@ -774,15 +800,10 @@ function updateSelectedStats() {
     statsEl.textContent = `${selectedCount} items selected (${formatBytes(selectedSize)})`;
   }
   
-  if (btnCleanup) {
-    btnCleanup.disabled = selectedCount === 0;
-    if (selectedCount > 0) {
-      btnCleanup.textContent = `Clean Selected (${formatBytes(selectedSize)})`;
-      btnCleanup.style.background = 'var(--error)';
-    } else {
-      btnCleanup.textContent = 'Select items to delete';
-      btnCleanup.style.background = 'var(--bg-primary)';
-    }
+  if (selectedCount > 0) {
+    setCleanupButtonState(`Clean Selected (${formatBytes(selectedSize)})`, { disabled: false, danger: true });
+  } else {
+    setCleanupButtonState('Select items to delete', { disabled: true, danger: false });
   }
 }
 
@@ -999,11 +1020,8 @@ async function applySmartCleanup() {
   if (!confirmDel) return;
 
   const btn = document.getElementById('btn-storage-cleanup');
-  const oldText = btn ? btn.textContent : '';
-  if (btn) {
-    btn.textContent = 'Purging storage...';
-    btn.disabled = true;
-  }
+  const oldText = btn?.querySelector('.btn-storage-cleanup-label')?.textContent || btn?.textContent || 'Select items to delete';
+  setCleanupButtonState('Purging storage...', { disabled: true, danger: true });
 
   try {
     let charactersDeletedCount = 0;
@@ -1225,9 +1243,8 @@ async function applySmartCleanup() {
     console.error('Failed to cleanup items:', err);
     showToast('An error occurred during cleanup.');
   } finally {
-    if (btn) {
-      btn.textContent = oldText;
-      btn.disabled = false;
+    if (btn && btn.querySelector('.btn-storage-cleanup-label')?.textContent === 'Purging storage...') {
+      setCleanupButtonState(oldText, { disabled: false });
     }
   }
 }

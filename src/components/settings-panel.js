@@ -14,22 +14,56 @@ let currentSettings = {};
 let editingGamePresetId = null;
 let editingLoras = [];
 
+// Multi-level Settings Float & Morph controller API
+let morphApi = null;
+const viewHooks = new Map();
+
+export function registerSettingsViewHook(viewId, hook) {
+  if (!viewId || !hook) return;
+  const existing = viewHooks.get(viewId) || [];
+  existing.push(hook);
+  viewHooks.set(viewId, existing);
+}
+
+export function openSettingsView(viewId, options = {}) {
+  if (morphApi) {
+    morphApi.openView(viewId, options);
+  }
+}
+
+export function pushSettingsView(viewId) {
+  if (morphApi) {
+    morphApi.pushView(viewId);
+  }
+}
+
+export function popSettingsView() {
+  if (morphApi) {
+    morphApi.popView();
+  }
+}
+
+export function getCurrentSettingsView() {
+  return morphApi ? morphApi.getCurrentView() : 'root';
+}
+
+export function resetSettingsMorphToRoot() {
+  if (morphApi) {
+    morphApi.resetToRoot();
+  }
+}
+
 export function initSettingsPanel() {
   const panel = document.getElementById('settings-panel');
   const btnOpen = document.getElementById('btn-settings');
   const btnClose = document.getElementById('btn-close-settings');
   const btnTestConnection = document.getElementById('btn-test-connection');
 
-  // Sub-modal mapping (card-connection is handled via morphing inside setupSettingsMorphing)
-  const categories = [
-    { id: 'card-features', modalId: 'modal-settings-features' },
-    { id: 'card-language', modalId: 'modal-settings-language' },
-    { id: 'card-interface', modalId: 'modal-settings-interface' },
+  // External modals (Advanced Settings & Game Mode stay as separate windows;
+  // all other categories morph directly inside #settings-panel)
+  const externalCategories = [
     { id: 'card-advanced', modalId: 'advanced-settings-modal' },
-    { id: 'card-genai', modalId: 'modal-settings-genai' },
-    { id: 'card-game', modalId: 'modal-settings-game' },
-    { id: 'card-imagegen', modalId: 'modal-settings-imagegen' },
-    { id: 'card-storage', modalId: 'modal-settings-storage' }
+    { id: 'card-game', modalId: 'modal-settings-game' }
   ];
 
   const btnTranslationInstall = document.getElementById('btn-translation-model-install');
@@ -142,31 +176,44 @@ export function initSettingsPanel() {
 
   window.addEventListener('translation-model-status-changed', updateTranslationModelUI);
 
-  categories.forEach(cat => {
+  externalCategories.forEach(cat => {
     const card = document.getElementById(cat.id);
     if (card) {
       card.addEventListener('click', () => {
         loadSettingsToUI();
-        if (cat.id === 'card-language') {
-          updateTranslationModelUI();
-        }
         openWindow(cat.modalId);
       });
     }
   });
 
+  // GenAI -> Generation settings shortcut (bound once here instead of loadSettingsToUI)
+  const btnOpenGenaiAdvanced = document.getElementById('btn-open-genai-advanced-settings');
+  if (btnOpenGenaiAdvanced) {
+    btnOpenGenaiAdvanced.addEventListener('click', () => {
+      closeWindow(panel);
+      resetSettingsMorphToRoot();
+      window.dispatchEvent(new CustomEvent('open-advanced-settings'));
+      setTimeout(() => {
+        const genaiTabBtn = document.querySelector('.nav-item[data-tab="genai-generation"]');
+        if (genaiTabBtn) genaiTabBtn.click();
+      }, 50);
+    });
+  }
+
   // Global open settings menu
   btnOpen.addEventListener('click', () => {
     loadSettingsToUI();
+    if (morphApi) morphApi.resetImmediate();
     openWindow(panel);
     closeWindow('memory-panel');
   });
   btnClose.addEventListener('click', () => closeWindow(panel));
 
-  // Save buttons in sub-modals
+  // Save buttons in remaining external sub-modals (e.g. Game Mode)
   const saveButtons = document.querySelectorAll('.btn-save-settings');
   saveButtons.forEach(btn => {
     btn.addEventListener('click', async (e) => {
+      if (btn.closest('#settings-panel')) return; // Handled by Float & Morph footer
       await saveSettings();
       const modal = e.target.closest('.modal');
       if (modal) closeWindow(modal);
@@ -196,6 +243,7 @@ export function initSettingsPanel() {
   initConnectionAdvancedAccordion();
 
   // Range inputs: show values in real-time
+  setupRangeInput('setting-streaming-speed', 'streaming-speed-value', v => v);
   setupRangeInput('setting-font-size', 'font-size-value', v => v);
   setupRangeInput('adv-setting-max-tokens', 'adv-max-tokens-value', v => v);
   setupRangeInput('adv-setting-temperature', 'adv-temperature-value', v => parseFloat(v).toFixed(2));
@@ -237,7 +285,7 @@ export function initSettingsPanel() {
   initVibeDropdowns();
   initImageGenSettings();
   initLocalNetworkSection();
-  setupSettingsMorphing(panel);
+  setupSettingsMorphing(panel, { updateTranslationModelUI });
 
   // Listen for global settings updates
   window.addEventListener('settings-updated', () => {
@@ -246,7 +294,7 @@ export function initSettingsPanel() {
   });
 }
 
-function setupSettingsMorphing(panel) {
+function setupSettingsMorphing(panel, helpers = {}) {
   if (!panel) return;
   const settingsContent = panel.querySelector('.settings-menu-modal');
   if (!settingsContent) return;
@@ -273,6 +321,128 @@ function setupSettingsMorphing(panel) {
     `;
     return cloud;
   }
+
+  // Registry of all Float & Morph views (Root + Level 1 + Level 2)
+  const VIEW_CONFIG = {
+    root: {
+      title: 'Settings',
+      maxWidth: 680,
+      footer: 'none',
+      parent: null,
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`
+    },
+    connection: {
+      title: 'Connections',
+      cardId: 'card-connection',
+      sourceModalId: 'modal-settings-connection',
+      maxWidth: 540,
+      footer: 'save',
+      parent: 'root',
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>`
+    },
+    features: {
+      title: 'Features',
+      cardId: 'card-features',
+      sourceModalId: 'modal-settings-features',
+      maxWidth: 480,
+      footer: 'save',
+      parent: 'root',
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`
+    },
+    language: {
+      title: 'Language',
+      cardId: 'card-language',
+      sourceModalId: 'modal-settings-language',
+      maxWidth: 520,
+      footer: 'save',
+      parent: 'root',
+      onEnter: () => helpers.updateTranslationModelUI?.(),
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`
+    },
+    interface: {
+      title: 'Interface',
+      cardId: 'card-interface',
+      sourceModalId: 'modal-settings-interface',
+      maxWidth: 480,
+      footer: 'save',
+      parent: 'root',
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`
+    },
+    imagegen: {
+      title: 'Image Gen',
+      cardId: 'card-imagegen',
+      sourceModalId: 'modal-settings-imagegen',
+      maxWidth: 540,
+      footer: 'save',
+      parent: 'root',
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`
+    },
+    genai: {
+      title: 'GenAI Assistant',
+      cardId: 'card-genai',
+      sourceModalId: 'modal-settings-genai',
+      maxWidth: 500,
+      footer: 'save',
+      parent: 'root',
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px; color: var(--text-accent);"><path d="M11.5 12.5 C 14 10, 17.5 5.5, 23 1 C 18.5 6.5, 14 11, 13 14" /><path d="M10 11 C 12.5 8.5, 16 4, 23 1" /><path d="M9 4 Q9 15 20 15 Q9 15 9 23 Q9 15 1 15 Q9 15 9 4 Z" /></svg>`
+    },
+    'genai-memories': {
+      title: 'GenAI Memories',
+      sourceModalId: 'modal-genai-memories',
+      maxWidth: 600,
+      footer: 'none',
+      parent: 'genai',
+      flexColumn: true,
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-2.5 2.5M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 2.5 2.5"/><path d="M12 5h8M12 9h6M12 13h8M12 17h6M4 5h8M6 9h6M4 13h8M6 17h6"/></svg>`
+    },
+    'genai-smart-context': {
+      title: 'Smart Context',
+      sourceModalId: 'modal-smart-context',
+      maxWidth: 620,
+      footer: 'none',
+      parent: 'genai',
+      flexColumn: true,
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`
+    },
+    'genai-skills': {
+      title: 'Manage Skills',
+      sourceModalId: 'modal-genai-skills',
+      maxWidth: 620,
+      footer: 'none',
+      parent: 'genai',
+      flexColumn: true,
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>`
+    },
+    'genai-web-search': {
+      title: 'Web Search',
+      sourceModalId: 'modal-web-search-settings',
+      maxWidth: 480,
+      footer: 'none',
+      parent: 'genai',
+      flexColumn: true,
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
+    },
+    storage: {
+      title: 'Storage Analyzer',
+      cardId: 'card-storage',
+      sourceModalId: 'modal-settings-storage',
+      maxWidth: 760,
+      fixedHeight: true,
+      footer: 'storage',
+      parent: 'root',
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><rect x="2" y="4" width="20" height="16" rx="2" ry="2"/><line x1="6" y1="8" x2="6.01" y2="8"/><line x1="6" y1="12" x2="6.01" y2="12"/><line x1="6" y1="16" x2="6.01" y2="16"/></svg>`
+    },
+    'storage-inspect': {
+      title: 'Item Inspection',
+      sourceModalId: 'modal-storage-inspect',
+      preserveBodyId: 'storage-inspect-body',
+      maxWidth: 540,
+      footer: 'storage-inspect',
+      parent: 'storage',
+      flexColumn: true,
+      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
+    }
+  };
 
   // 1. Back button with progressive blur
   const backBtn = document.createElement('button');
@@ -303,125 +473,233 @@ function setupSettingsMorphing(panel) {
   headerLeft.appendChild(backBtn);
   headerLeft.appendChild(h2);
 
-  // 2. Setup h2 title with cloud blur and smooth crossfading title states
+  // 2. Setup h2 title with cloud blur and crossfading title items for every view
   h2.innerHTML = '';
   h2.appendChild(createCloudBlur());
 
   const titleContainer = document.createElement('div');
   titleContainer.className = 'settings-title-container';
-  titleContainer.innerHTML = `
-    <div class="settings-title-item title-root active">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);">
-        <circle cx="12" cy="12" r="3"/>
-        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-      </svg>
-      <span>Settings</span>
-    </div>
-    <div class="settings-title-item title-connection">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);">
-        <path d="M5 12.55a11 11 0 0 1 14.08 0"/>
-        <path d="M1.42 9a16 16 0 0 1 21.16 0"/>
-        <path d="M8.53 16.11a6 6 0 0 1 6.95 0"/>
-        <line x1="12" y1="20" x2="12.01" y2="20"/>
-      </svg>
-      <span>Connections</span>
-    </div>
-  `;
+  const titleItems = {};
+  Object.entries(VIEW_CONFIG).forEach(([viewId, cfg]) => {
+    const item = document.createElement('div');
+    item.className = `settings-title-item${viewId === 'root' ? ' active' : ''}`;
+    item.dataset.titleView = viewId;
+    item.innerHTML = `${cfg.icon}<span>${cfg.title}</span>`;
+    titleContainer.appendChild(item);
+    titleItems[viewId] = item;
+  });
   h2.appendChild(titleContainer);
 
   // 3. Wrap root cards grid in morph view
+  const viewElements = {};
   const rootView = document.createElement('div');
   rootView.className = 'settings-morph-view active';
   rootView.setAttribute('data-view', 'root');
   modalBody.insertBefore(rootView, rootCardsGrid);
   rootView.appendChild(rootCardsGrid);
+  viewElements.root = rootView;
 
-  // 4. Create connection morph view and transfer child nodes from #modal-settings-connection
-  const connView = document.createElement('div');
-  connView.className = 'settings-morph-view';
-  connView.setAttribute('data-view', 'connection');
+  // 4. Create morph views & transplant DOM nodes from each source modal
+  Object.entries(VIEW_CONFIG).forEach(([viewId, cfg]) => {
+    if (viewId === 'root' || !cfg.sourceModalId) return;
+    const srcModal = document.getElementById(cfg.sourceModalId);
+    if (!srcModal) return;
 
-  const connModal = document.getElementById('modal-settings-connection');
-  let floatFooter = null;
+    const viewEl = document.createElement('div');
+    viewEl.className = `settings-morph-view${cfg.flexColumn ? ' is-flex-col' : ''}${cfg.footer !== 'none' ? ' has-float-footer' : ''}`;
+    viewEl.setAttribute('data-view', viewId);
 
-  if (connModal) {
-    const connBody = connModal.querySelector('.modal-body');
-    const connFooter = connModal.querySelector('.modal-footer');
-
-    if (connBody) {
-      while (connBody.firstChild) {
-        connView.appendChild(connBody.firstChild);
+    const srcBody = srcModal.querySelector('.modal-body');
+    if (srcBody) {
+      if (cfg.preserveBodyId && srcBody.id === cfg.preserveBodyId) {
+        // Move the body container itself as an inner wrapper so JS targeting its ID works seamlessly
+        srcBody.className = 'settings-inspect-inner';
+        srcBody.style.cssText = 'display: flex; flex-direction: column; gap: var(--space-3);';
+        viewEl.appendChild(srcBody);
+      } else {
+        while (srcBody.firstChild) {
+          viewEl.appendChild(srcBody.firstChild);
+        }
       }
     }
 
-    if (connFooter) {
-      floatFooter = document.createElement('div');
-      floatFooter.className = 'settings-float-footer';
-      while (connFooter.firstChild) {
-        floatFooter.appendChild(connFooter.firstChild);
-      }
-      const saveBtn = floatFooter.querySelector('.btn-save-settings');
-      if (saveBtn) {
-        // Transform into exact Apple Liquid Glass chat-pod style
-        saveBtn.className = 'chat-pod btn-save-settings';
-        saveBtn.innerHTML = `
-          <div class="cloud-progressive-blur" aria-hidden="true">
-            <span class="c-layer c-layer--1"></span>
-            <span class="c-layer c-layer--2"></span>
-            <span class="c-layer c-layer--3"></span>
-            <span class="c-layer c-layer--4"></span>
-            <span class="c-layer c-layer--5"></span>
-          </div>
-          <span style="position: relative; z-index: 1;">Save Changes</span>
-        `;
-      }
-      // Floating footer is placed directly in settingsContent to float over modal bottom
-      settingsContent.appendChild(floatFooter);
+    modalBody.appendChild(viewEl);
+    viewElements[viewId] = viewEl;
+  });
+
+  // 5. Build floating liquid-glass footers
+  // 5a. Standard Save Changes floating pod
+  const saveFooter = document.createElement('div');
+  saveFooter.className = 'settings-float-footer';
+  saveFooter.setAttribute('data-footer', 'save');
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.id = 'btn-settings-float-save';
+  saveBtn.className = 'chat-pod btn-save-settings';
+  saveBtn.appendChild(createCloudBlur());
+  const saveSpan = document.createElement('span');
+  saveSpan.style.cssText = 'position: relative; z-index: 1;';
+  saveSpan.textContent = 'Save Changes';
+  saveBtn.appendChild(saveSpan);
+  saveFooter.appendChild(saveBtn);
+  settingsContent.appendChild(saveFooter);
+
+  // 5b. Storage Analyzer floating footer (stats pill + cleanup action pill)
+  const storageSrcModal = document.getElementById('modal-settings-storage');
+  const storageStatsEl = storageSrcModal?.querySelector('#storage-selected-stats');
+  const storageCleanupBtn = storageSrcModal?.querySelector('#btn-storage-cleanup');
+  if (storageStatsEl || storageCleanupBtn) {
+    const storageFooter = document.createElement('div');
+    storageFooter.className = 'settings-float-footer settings-float-footer-split';
+    storageFooter.setAttribute('data-footer', 'storage');
+
+    if (storageStatsEl) {
+      const statsPill = document.createElement('div');
+      statsPill.className = 'settings-float-status-pill';
+      statsPill.appendChild(createCloudBlur());
+      storageStatsEl.style.cssText = 'position: relative; z-index: 1; font-size: var(--text-xs); color: var(--text-secondary); font-weight: 500; white-space: nowrap;';
+      statsPill.appendChild(storageStatsEl);
+      storageFooter.appendChild(statsPill);
+    }
+
+    if (storageCleanupBtn) {
+      storageCleanupBtn.className = 'chat-pod settings-float-action-btn settings-float-danger-btn';
+      storageCleanupBtn.removeAttribute('style');
+      const initialLabel = storageCleanupBtn.textContent || 'Select items to delete';
+      storageCleanupBtn.innerHTML = '';
+      storageCleanupBtn.appendChild(createCloudBlur());
+      const labelSpan = document.createElement('span');
+      labelSpan.className = 'btn-storage-cleanup-label';
+      labelSpan.style.cssText = 'position: relative; z-index: 1;';
+      labelSpan.textContent = initialLabel;
+      storageCleanupBtn.appendChild(labelSpan);
+      storageFooter.appendChild(storageCleanupBtn);
+    }
+
+    settingsContent.appendChild(storageFooter);
+  }
+
+  // 5c. Storage Item Inspection floating footer (Back + Delete Item pill)
+  const inspectSrcModal = document.getElementById('modal-storage-inspect');
+  const inspectCloseBtn = inspectSrcModal?.querySelector('#btn-storage-inspect-close');
+  const inspectDeleteBtn = inspectSrcModal?.querySelector('#btn-storage-inspect-delete');
+  if (inspectCloseBtn || inspectDeleteBtn) {
+    const inspectFooter = document.createElement('div');
+    inspectFooter.className = 'settings-float-footer settings-float-footer-actions';
+    inspectFooter.setAttribute('data-footer', 'storage-inspect');
+
+    if (inspectCloseBtn) {
+      inspectCloseBtn.className = 'chat-pod settings-float-action-btn';
+      inspectCloseBtn.removeAttribute('style');
+      inspectCloseBtn.innerHTML = '';
+      inspectCloseBtn.appendChild(createCloudBlur());
+      const lbl = document.createElement('span');
+      lbl.style.cssText = 'position: relative; z-index: 1;';
+      lbl.textContent = 'Back';
+      inspectCloseBtn.appendChild(lbl);
+      inspectFooter.appendChild(inspectCloseBtn);
+    }
+
+    if (inspectDeleteBtn) {
+      inspectDeleteBtn.className = 'chat-pod settings-float-action-btn settings-float-danger-btn is-danger';
+      inspectDeleteBtn.removeAttribute('style');
+      inspectDeleteBtn.innerHTML = '';
+      inspectDeleteBtn.appendChild(createCloudBlur());
+      const lbl = document.createElement('span');
+      lbl.style.cssText = 'position: relative; z-index: 1;';
+      lbl.textContent = 'Delete Item';
+      inspectDeleteBtn.appendChild(lbl);
+      inspectFooter.appendChild(inspectDeleteBtn);
+    }
+
+    settingsContent.appendChild(inspectFooter);
+  }
+
+  // 6. Multi-level navigation state & synchronized width/height morph engine
+  let navStack = ['root'];
+  let currentView = 'root';
+  let openedFromExternal = false;
+  let activeCleanup = null;
+  let activeTimeout = null;
+  let resetTimer = null;
+
+  settingsContent.dataset.activeView = 'root';
+  settingsContent.dataset.footer = 'none';
+
+  function buildCanonicalStack(viewId) {
+    const stack = [];
+    let cur = viewId;
+    const guard = new Set();
+    while (cur && VIEW_CONFIG[cur] && !guard.has(cur)) {
+      guard.add(cur);
+      stack.unshift(cur);
+      cur = VIEW_CONFIG[cur].parent;
+    }
+    if (stack[0] !== 'root') stack.unshift('root');
+    return stack;
+  }
+
+  function runHooks(viewId, phase) {
+    const cfg = VIEW_CONFIG[viewId];
+    if (phase === 'enter' && cfg?.onEnter) cfg.onEnter();
+    if (phase === 'leave' && cfg?.onLeave) cfg.onLeave();
+    const registered = viewHooks.get(viewId);
+    if (registered) {
+      registered.forEach(h => {
+        if (phase === 'enter' && h.onEnter) h.onEnter();
+        if (phase === 'leave' && h.onLeave) h.onLeave();
+      });
     }
   }
 
-  modalBody.appendChild(connView);
+  function applyDomState(targetView) {
+    const cfg = VIEW_CONFIG[targetView] || VIEW_CONFIG.root;
+    settingsContent.dataset.activeView = targetView;
+    settingsContent.dataset.footer = cfg.footer || 'none';
+    settingsContent.classList.toggle('is-subview', targetView !== 'root');
 
-  // 5. View switcher with fully synchronized width & height morphing
-  let currentView = 'root';
-  let isMorphing = false;
+    Object.entries(viewElements).forEach(([id, el]) => {
+      el.classList.toggle('active', id === targetView);
+    });
+    Object.entries(titleItems).forEach(([id, el]) => {
+      el.classList.toggle('active', id === targetView);
+    });
+    modalBody.scrollTop = 0;
+  }
 
   function switchSettingsView(targetView, instant = false) {
+    if (!VIEW_CONFIG[targetView] || !viewElements[targetView]) return;
     if (currentView === targetView && !instant) return;
 
-    const titleRoot = titleContainer.querySelector('.title-root');
-    const titleConn = titleContainer.querySelector('.title-connection');
+    const prevView = currentView;
+    const targetCfg = VIEW_CONFIG[targetView];
+    const targetMaxWidth = targetCfg.maxWidth || 680;
+
+    // Interrupt any in-flight morph smoothly
+    if (activeCleanup) {
+      activeCleanup(true);
+    }
+
+    if (prevView !== targetView) {
+      runHooks(prevView, 'leave');
+    }
 
     if (instant) {
       currentView = targetView;
       settingsContent.style.transition = 'none';
       settingsContent.style.height = '';
-      settingsContent.style.maxWidth = targetView === 'connection' ? '540px' : '680px';
-      if (targetView === 'connection') {
-        settingsContent.classList.add('is-subview-connection');
-        rootView.classList.remove('active');
-        connView.classList.add('active');
-        titleRoot?.classList.remove('active');
-        titleConn?.classList.add('active');
-      } else {
-        settingsContent.classList.remove('is-subview-connection');
-        connView.classList.remove('active');
-        rootView.classList.add('active');
-        titleConn?.classList.remove('active');
-        titleRoot?.classList.add('active');
-      }
+      settingsContent.style.maxWidth = `${targetMaxWidth}px`;
+      applyDomState(targetView);
+      runHooks(targetView, 'enter');
       return;
     }
 
-    if (isMorphing) return;
-    isMorphing = true;
-
-    // Record starting dimensions
+    // Record exact live starting dimensions
     const startHeight = settingsContent.offsetHeight;
-    const startMaxWidth = currentView === 'connection' ? 540 : 680;
-    const targetMaxWidth = targetView === 'connection' ? 540 : 680;
+    const startMaxWidth = parseFloat(getComputedStyle(settingsContent).maxWidth) || (VIEW_CONFIG[prevView]?.maxWidth || 680);
 
-    // Lock starting dimensions before switching views
+    // Lock starting dimensions before swapping views
     settingsContent.style.transition = 'none';
     settingsContent.style.height = `${startHeight}px`;
     settingsContent.style.maxWidth = `${startMaxWidth}px`;
@@ -429,28 +707,22 @@ function setupSettingsMorphing(panel) {
 
     // Switch active view in DOM and crossfade titles
     currentView = targetView;
-    if (targetView === 'connection') {
-      settingsContent.classList.add('is-subview-connection');
-      rootView.classList.remove('active');
-      connView.classList.add('active');
-      titleRoot?.classList.remove('active');
-      titleConn?.classList.add('active');
-    } else {
-      settingsContent.classList.remove('is-subview-connection');
-      connView.classList.remove('active');
-      rootView.classList.add('active');
-      titleConn?.classList.remove('active');
-      titleRoot?.classList.add('active');
-    }
+    applyDomState(targetView);
+    runHooks(targetView, 'enter');
 
     // Measure natural target height at targetMaxWidth
-    settingsContent.style.maxWidth = `${targetMaxWidth}px`;
-    settingsContent.style.height = 'auto';
-    const naturalHeight = settingsContent.offsetHeight;
     const maxHeight = Math.floor(window.innerHeight * 0.85);
-    const targetHeight = Math.min(naturalHeight, maxHeight);
+    let targetHeight;
+    if (targetCfg.fixedHeight) {
+      targetHeight = Math.min(760, maxHeight);
+    } else {
+      settingsContent.style.maxWidth = `${targetMaxWidth}px`;
+      settingsContent.style.height = 'auto';
+      const naturalHeight = settingsContent.offsetHeight;
+      targetHeight = Math.min(naturalHeight, maxHeight);
+    }
 
-    // Reset back to starting dimensions immediately before transition starts
+    // Snap back to starting dimensions before starting transition
     settingsContent.style.height = `${startHeight}px`;
     settingsContent.style.maxWidth = `${startMaxWidth}px`;
     void settingsContent.offsetHeight; // force reflow
@@ -462,53 +734,131 @@ function setupSettingsMorphing(panel) {
       settingsContent.style.maxWidth = `${targetMaxWidth}px`;
     });
 
-    const cleanup = () => {
-      settingsContent.removeEventListener('transitionend', onEnd);
-      settingsContent.style.height = '';
-      settingsContent.style.transition = '';
-      isMorphing = false;
-    };
-
     const onEnd = (e) => {
       if (e.target !== settingsContent) return;
-      if (e.propertyName !== 'height') return;
-      cleanup();
+      if (e.propertyName !== 'height' && e.propertyName !== 'max-width') return;
+      cleanup(false);
     };
 
+    const cleanup = (interrupted = false) => {
+      settingsContent.removeEventListener('transitionend', onEnd);
+      if (activeTimeout) {
+        clearTimeout(activeTimeout);
+        activeTimeout = null;
+      }
+      activeCleanup = null;
+      if (!interrupted) {
+        settingsContent.style.height = '';
+        settingsContent.style.transition = '';
+      }
+    };
+
+    activeCleanup = cleanup;
     settingsContent.addEventListener('transitionend', onEnd);
-    setTimeout(cleanup, 480);
+    activeTimeout = setTimeout(() => cleanup(false), 460);
   }
 
-  // 6. Connect events
-  const cardConnection = document.getElementById('card-connection');
-  if (cardConnection) {
-    cardConnection.addEventListener('click', () => {
+  function pushView(viewId) {
+    if (!VIEW_CONFIG[viewId]) return;
+    if (resetTimer) {
+      clearTimeout(resetTimer);
+      resetTimer = null;
+    }
+    if (navStack[navStack.length - 1] !== viewId) {
+      navStack.push(viewId);
+    }
+    switchSettingsView(viewId, false);
+  }
+
+  function popView() {
+    if (navStack.length > 1) {
+      navStack.pop();
+      const target = navStack[navStack.length - 1] || 'root';
+      switchSettingsView(target, false);
+    } else if (currentView !== 'root') {
+      navStack = ['root'];
+      switchSettingsView('root', false);
+    }
+  }
+
+  function openView(viewId, options = {}) {
+    if (!VIEW_CONFIG[viewId]) return;
+    if (resetTimer) {
+      clearTimeout(resetTimer);
+      resetTimer = null;
+    }
+    const isPanelHidden = panel.classList.contains('hidden');
+    if (isPanelHidden) {
       loadSettingsToUI();
-      switchSettingsView('connection');
-    });
+      openedFromExternal = !!options.fromExternal;
+      navStack = buildCanonicalStack(viewId);
+      switchSettingsView(viewId, true);
+      openWindow(panel);
+      closeWindow('memory-panel');
+    } else {
+      pushView(viewId);
+    }
   }
 
-  backBtn.addEventListener('click', () => {
-    switchSettingsView('root');
+  function resetImmediate() {
+    if (resetTimer) {
+      clearTimeout(resetTimer);
+      resetTimer = null;
+    }
+    openedFromExternal = false;
+    navStack = ['root'];
+    switchSettingsView('root', true);
+  }
+
+  function resetToRoot() {
+    if (resetTimer) clearTimeout(resetTimer);
+    resetTimer = setTimeout(() => {
+      resetTimer = null;
+      openedFromExternal = false;
+      navStack = ['root'];
+      switchSettingsView('root', true);
+    }, 260);
+  }
+
+  // Expose API for other modules (chat.js, genai-panel.js, storage-panel.js, genai-*-mgr.js)
+  morphApi = {
+    openView,
+    pushView,
+    popView,
+    resetToRoot,
+    resetImmediate,
+    getCurrentView: () => currentView
+  };
+
+  // 7. Wire Level-1 Settings Cards -> Morph
+  Object.entries(VIEW_CONFIG).forEach(([viewId, cfg]) => {
+    if (!cfg.cardId) return;
+    const card = document.getElementById(cfg.cardId);
+    if (card) {
+      card.addEventListener('click', () => {
+        loadSettingsToUI();
+        pushView(viewId);
+      });
+    }
   });
 
-  // Connection save button: saves and morphs back to root
-  const connSaveBtn = floatFooter?.querySelector('.btn-save-settings') || connView.querySelector('.btn-save-settings');
-  if (connSaveBtn) {
-    connSaveBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      e.stopImmediatePropagation();
-      await saveSettings();
-      switchSettingsView('root');
-    }, true);
-  }
+  // Back bubble steps back one level in the navigation stack
+  backBtn.addEventListener('click', () => {
+    popView();
+  });
 
-  // Reset to root on closing or reopening
-  const resetToRoot = () => {
-    setTimeout(() => {
-      switchSettingsView('root', true);
-    }, 250);
-  };
+  // Floating Save Changes pod: saves and returns to previous view (or closes if opened directly from chat/GenAI)
+  saveBtn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    e.stopImmediatePropagation();
+    await saveSettings();
+    if (openedFromExternal && navStack.length <= 2) {
+      closeWindow(panel);
+      resetToRoot();
+    } else {
+      popView();
+    }
+  }, true);
 
   if (btnClose) {
     btnClose.addEventListener('click', resetToRoot);
@@ -517,13 +867,6 @@ function setupSettingsMorphing(panel) {
   const modalBackdrop = panel.querySelector('.modal-backdrop');
   if (modalBackdrop) {
     modalBackdrop.addEventListener('click', resetToRoot);
-  }
-
-  const btnOpen = document.getElementById('btn-settings');
-  if (btnOpen) {
-    btnOpen.addEventListener('click', () => {
-      switchSettingsView('root', true);
-    });
   }
 }
 
@@ -936,20 +1279,6 @@ function updateGemmaSubsettingsState() {
 
 function loadSettingsToUI() {
   const settings = settingsStore.get();
-
-  const btnOpenGenaiAdvanced = document.getElementById('btn-open-genai-advanced-settings');
-  if (btnOpenGenaiAdvanced) {
-    btnOpenGenaiAdvanced.addEventListener('click', () => {
-      import('../main.js').then(({ closeModal }) => {
-        closeModal(document.getElementById('settings-modal'));
-        window.dispatchEvent(new CustomEvent('open-advanced-settings'));
-        setTimeout(() => {
-          const genaiTabBtn = document.querySelector('.nav-item[data-tab="genai-generation"]');
-          if (genaiTabBtn) genaiTabBtn.click();
-        }, 50);
-      });
-    });
-  }
 
   const apiUrlInput = document.getElementById('setting-api-url');
   if (apiUrlInput) apiUrlInput.value = settings.api_url;

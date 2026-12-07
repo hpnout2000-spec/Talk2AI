@@ -32,6 +32,7 @@ import { groupChatStore } from '../services/group-chat-store.js';
 import { buildGroupApiMessages } from './group-chat-view.js';
 import { generateImageComfyUI } from '../services/comfyui-service.js';
 import { initLorebookButtons, renderLorebookEditorList } from './lorebook-ui.js';
+import { openSettingsView } from './settings-panel.js';
 import { parseMessageExamples } from '../utils/message-examples-parser.js';
 import { replaceCharUserMacros } from '../utils/text-completion-formatter.js';
 import { parseJailbreakCommand, resolveJailbreakPrefill, getJailbreakSlashCommands, getJailbreakSettings } from '../utils/jailbreak.js';
@@ -1510,13 +1511,13 @@ export function initChat() {
     
     _chatInd.addEventListener('click', (e) => {
       e.stopPropagation();
-      openWindow('modal-settings-imagegen');
+      openSettingsView('imagegen', { fromExternal: true });
     });
 
     if (_chatGear) {
       _chatGear.addEventListener('click', (e) => {
         e.stopPropagation();
-        openWindow('modal-settings-imagegen');
+        openSettingsView('imagegen', { fromExternal: true });
       });
     }
   }

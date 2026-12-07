@@ -20,6 +20,7 @@ import { imageSessionStore } from '../services/image-session-store.js';
 import { nhentaiApi } from '../services/nhentai-api.js';
 import { gelbooruApi } from '../services/gelbooru-api.js';
 import { openWindow, closeWindow, showToast } from '../main.js';
+import { openSettingsView, resetSettingsMorphToRoot } from './settings-panel.js';
 import { localSyncService } from '../services/local-sync-service.js';
 import { genaiEmbeddingsStore } from './genai-embeddings-store.js';
 import { parseJailbreakCommand, resolveJailbreakPrefill, getJailbreakSlashCommands, getJailbreakSettings } from '../utils/jailbreak.js';
@@ -8841,7 +8842,7 @@ export function initGenAIPanel() {
         e.stopPropagation();
         e.preventDefault();
         plusPopover.classList.add('hidden');
-        openWindow('modal-settings-imagegen');
+        openSettingsView('imagegen', { fromExternal: true });
       });
     }
 
@@ -9161,7 +9162,10 @@ export function initGenAIPanel() {
 
     // And close the root settings panel itself so it doesn't obscure the left half of the screen!
     const settingsPanel = document.getElementById('settings-panel');
-    if (settingsPanel) closeWindow(settingsPanel);
+    if (settingsPanel) {
+      closeWindow(settingsPanel);
+      resetSettingsMorphToRoot();
+    }
 
     // Open GenAI panel properly using helper to setup body classes and animations
     openGenAIPanel();

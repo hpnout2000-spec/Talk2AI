@@ -154,8 +154,8 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal {
   will-change: height, max-width;
 }
 
-#settings-panel .settings-menu-modal.is-subview-connection {
-  max-width: 540px;
+#settings-panel .settings-menu-modal[data-active-view="storage"] {
+  height: min(85vh, 760px);
 }
 
 /* Gradient fades top & bottom (neutral dark gray, no color saturation tint) */
@@ -288,13 +288,13 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   position: relative;
 }
 
-/* Back button bubble (<) */
+/* Back button bubble (<) — never animate opacity on the bubble itself so Chromium keeps backdrop-filter alive */
 #settings-panel .settings-back-bubble {
   pointer-events: none;
+  visibility: hidden;
   width: 0;
   height: 44px;
-  opacity: 0;
-  transform: scale(0.6) translateX(-12px);
+  transform: scale(0.01) translateX(-14px);
   margin-right: -10px;
   overflow: hidden;
   border-radius: 50%;
@@ -302,11 +302,13 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   align-items: center;
   justify-content: center;
   padding: 0;
-  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-              height 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-              opacity 0.25s ease,
-              transform 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-              margin-right 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+  border-color: transparent !important;
+  box-shadow: none !important;
+  transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+              height 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+              margin-right 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+              visibility 0.32s,
               background 0.2s ease,
               border-color 0.2s ease,
               box-shadow 0.2s ease;
@@ -315,13 +317,24 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   flex-shrink: 0;
 }
 
-#settings-panel .settings-menu-modal.is-subview-connection .settings-back-bubble {
+#settings-panel .settings-back-bubble > span {
+  opacity: 0;
+  transition: opacity 0.18s ease;
+}
+
+#settings-panel .settings-menu-modal.is-subview .settings-back-bubble {
   pointer-events: auto;
+  visibility: visible;
   width: 44px;
   height: 44px;
-  opacity: 1;
   transform: scale(1) translateX(0);
   margin-right: 0;
+  border-color: rgba(255, 255, 255, 0.18) !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
+}
+
+#settings-panel .settings-menu-modal.is-subview .settings-back-bubble > span {
+  opacity: 1;
 }
 
 #settings-panel .settings-back-bubble:hover {
@@ -372,6 +385,14 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   padding: 78px 22px 28px 22px !important;
 }
 
+/* Storage view uses fixed viewport with internal list scrolling */
+#settings-panel .settings-menu-modal[data-active-view="storage"] > .modal-body {
+  overflow-y: hidden !important;
+  display: flex;
+  flex-direction: column;
+  padding: 78px 22px 76px 22px !important;
+}
+
 /* Morph views */
 #settings-panel .settings-morph-view {
   display: none;
@@ -386,11 +407,61 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   transform: scale(1);
 }
 
-#settings-panel .settings-morph-view[data-view="connection"] {
+#settings-panel .settings-morph-view.is-flex-col.active {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+#settings-panel .settings-morph-view.has-float-footer {
   padding-bottom: 84px;
 }
 
-/* Floating bottom action bubble (liquid glass chat-pod style) */
+#settings-panel .settings-morph-view[data-view="storage"].active {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+/* Match storage inner scroll fade overlays to glass background */
+#settings-panel #storage-scroll-overlay-top {
+  background: linear-gradient(to bottom, rgba(20, 20, 20, 0.92) 0%, transparent 100%) !important;
+}
+
+#settings-panel #storage-scroll-overlay-bottom {
+  background: linear-gradient(to top, rgba(20, 20, 20, 0.92) 0%, transparent 100%) !important;
+}
+
+/* Keep offline translation tooltip above top fade and header inside morph modal */
+#settings-panel .translation-manual-tooltip {
+  z-index: 35;
+  max-width: calc(100vw - 80px);
+}
+
+/* Polish native select inputs inside float settings */
+#settings-panel .settings-morph-view select {
+  background: rgba(255, 255, 255, 0.05) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  border-radius: 12px !important;
+  color: var(--text-primary) !important;
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+#settings-panel .settings-morph-view select:focus {
+  border-color: var(--text-accent) !important;
+  background: rgba(255, 255, 255, 0.08) !important;
+}
+
+#settings-panel .settings-morph-view select option {
+  background: #1a1b22;
+  color: var(--text-primary);
+}
+
+/* Floating bottom action bars (liquid glass chat-pod style) — keep opacity: 1 so backdrop-filter never drops */
 #settings-panel .settings-float-footer {
   position: absolute;
   bottom: 18px;
@@ -403,25 +474,56 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   pointer-events: none;
   transform: translateY(75px);
   visibility: hidden;
-  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.38s;
+  transition: transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+              visibility 0.38s;
 }
 
-#settings-panel .settings-menu-modal.is-subview-connection .settings-float-footer {
+#settings-panel .settings-float-footer-split {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+#settings-panel .settings-float-footer-actions {
+  justify-content: center;
+  gap: 10px;
+}
+
+#settings-panel .settings-menu-modal[data-footer="save"] .settings-float-footer[data-footer="save"],
+#settings-panel .settings-menu-modal[data-footer="storage"] .settings-float-footer[data-footer="storage"],
+#settings-panel .settings-menu-modal[data-footer="storage-inspect"] .settings-float-footer[data-footer="storage-inspect"] {
   transform: translateY(0);
   visibility: visible;
-  pointer-events: auto;
 }
 
-#settings-panel .settings-float-footer .btn-save-settings {
+#settings-panel .settings-float-status-pill {
+  pointer-events: auto;
+  position: relative;
+  overflow: hidden;
+  box-sizing: border-box;
+  height: 44px;
+  border-radius: 22px;
+  padding: 0 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.04) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3),
+              inset 0 1px 0 rgba(255, 255, 255, 0.22),
+              inset 0 0 0 1px rgba(255, 255, 255, 0.05) !important;
+}
+
+#settings-panel .settings-float-footer .btn-save-settings,
+#settings-panel .settings-float-footer .settings-float-action-btn {
   pointer-events: auto;
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
   width: auto !important;
-  min-width: 160px;
+  min-width: 120px;
   height: 44px;
   border-radius: 22px;
-  padding: 0 24px;
+  padding: 0 22px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -435,13 +537,21 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
               inset 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
   cursor: pointer;
   user-select: none;
+  white-space: nowrap;
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
               border-color 0.2s ease,
               box-shadow 0.2s ease,
-              background-color 0.2s ease;
+              background-color 0.2s ease,
+              color 0.2s ease;
 }
 
-#settings-panel .settings-float-footer .btn-save-settings:hover {
+#settings-panel .settings-float-footer .btn-save-settings {
+  min-width: 160px;
+  padding: 0 24px;
+}
+
+#settings-panel .settings-float-footer .btn-save-settings:hover,
+#settings-panel .settings-float-footer .settings-float-action-btn:hover:not(:disabled) {
   border-color: rgba(255, 255, 255, 0.32) !important;
   box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35),
               inset 0 1px 0 rgba(255, 255, 255, 0.4),
@@ -450,12 +560,39 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   transform: translateY(-1px);
 }
 
-#settings-panel .settings-float-footer .btn-save-settings:active {
+#settings-panel .settings-float-footer .btn-save-settings:active,
+#settings-panel .settings-float-footer .settings-float-action-btn:active:not(:disabled) {
   transform: translateY(0) scale(0.97);
   background: rgba(255, 255, 255, 0.03) !important;
 }
 
-#settings-panel .settings-float-footer .btn-save-settings > *:not(.cloud-progressive-blur) {
+#settings-panel .settings-float-footer .settings-float-action-btn:disabled {
+  color: rgba(255, 255, 255, 0.36) !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
+  cursor: not-allowed;
+  transform: none !important;
+}
+
+#settings-panel .settings-float-footer .settings-float-danger-btn.is-danger {
+  background: rgba(239, 68, 68, 0.24) !important;
+  border-color: rgba(248, 113, 113, 0.48) !important;
+  color: #fecaca !important;
+  box-shadow: 0 4px 20px rgba(239, 68, 68, 0.28),
+              inset 0 1px 0 rgba(255, 200, 200, 0.28),
+              inset 0 0 0 1px rgba(248, 113, 113, 0.12) !important;
+}
+
+#settings-panel .settings-float-footer .settings-float-danger-btn.is-danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.34) !important;
+  border-color: rgba(248, 113, 113, 0.68) !important;
+  color: #ffffff !important;
+  box-shadow: 0 6px 24px rgba(239, 68, 68, 0.38),
+              inset 0 1px 0 rgba(255, 220, 220, 0.36) !important;
+}
+
+#settings-panel .settings-float-footer .btn-save-settings > *:not(.cloud-progressive-blur),
+#settings-panel .settings-float-footer .settings-float-action-btn > *:not(.cloud-progressive-blur),
+#settings-panel .settings-float-status-pill > *:not(.cloud-progressive-blur) {
   position: relative;
   z-index: 1;
 }

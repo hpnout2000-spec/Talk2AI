@@ -5,6 +5,7 @@
 import { genaiMemoryStore } from '../services/genai-memory-store.js';
 import { settingsStore } from '../services/settings-store.js';
 import { showToast, showConfirm, openWindow, closeWindow } from '../main.js';
+import { openSettingsView } from './settings-panel.js';
 import { escapeHtml, formatTime, formatExactTime } from '../utils/helpers.js';
 
 let currentlyEditingId = null;
@@ -25,13 +26,13 @@ export function initGenAIMemoriesMgr() {
     return;
   }
 
-  // Open modal
+  // Open inside Settings Float & Morph (level 2 under GenAI)
   if (btnOpen) {
     btnOpen.addEventListener('click', () => {
       currentlyEditingId = null;
       if (inputNew) inputNew.value = '';
-      openWindow(modal);
       renderMemories();
+      openSettingsView('genai-memories');
     });
   }
 
@@ -69,7 +70,7 @@ export function initGenAIMemoriesMgr() {
     btnClearAll.addEventListener('click', clearAllMemories);
   }
 
-  // Open modal from chat menu popover gear icon
+  // Open directly from chat menu popover gear icon
   if (btnOpenGear) {
     btnOpenGear.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -79,8 +80,8 @@ export function initGenAIMemoriesMgr() {
       }
       currentlyEditingId = null;
       if (inputNew) inputNew.value = '';
-      openWindow(modal);
       renderMemories();
+      openSettingsView('genai-memories', { fromExternal: true });
     });
   }
 

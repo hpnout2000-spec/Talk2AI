@@ -6,6 +6,7 @@ import { api, stripThinkingTags } from '../services/api.js';
 import { settingsStore } from '../services/settings-store.js';
 import { getGenaiSessions, saveHistory } from './genai-panel.js';
 import { showToast, openWindow, closeWindow } from '../main.js';
+import { openSettingsView } from './settings-panel.js';
 import { escapeHtml } from '../utils/helpers.js';
 import { genaiEmbeddingsStore } from './genai-embeddings-store.js';
 
@@ -125,19 +126,19 @@ export function initSmartContextMgr() {
     }
   }
 
-  // Open modal from settings
+  // Open inside Settings Float & Morph (level 2 under GenAI)
   if (btnOpen) {
     btnOpen.addEventListener('click', () => {
-      openWindow(modal);
       loadSettingsToSC();
       renderSmartContextChats();
       updateRagModelUI();
+      openSettingsView('genai-smart-context');
       const sessions = getGenaiSessions() || [];
       genaiEmbeddingsStore.migrateExistingSummaries(sessions).then(updateRagModelUI);
     });
   }
 
-  // Open modal from dropdown gear icon (shortcut)
+  // Open directly from dropdown gear icon (shortcut)
   if (btnOpenGear) {
     btnOpenGear.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -146,10 +147,10 @@ export function initSmartContextMgr() {
       if (chatMenuPopover) {
         chatMenuPopover.classList.add('hidden');
       }
-      openWindow(modal);
       loadSettingsToSC();
       renderSmartContextChats();
       updateRagModelUI();
+      openSettingsView('genai-smart-context', { fromExternal: true });
       const sessions = getGenaiSessions() || [];
       genaiEmbeddingsStore.migrateExistingSummaries(sessions).then(updateRagModelUI);
     });

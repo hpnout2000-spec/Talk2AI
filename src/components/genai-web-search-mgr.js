@@ -4,6 +4,7 @@
 
 import { settingsStore } from '../services/settings-store.js';
 import { openWindow, closeWindow } from '../main.js';
+import { openSettingsView } from './settings-panel.js';
 
 export function initWebSearchSettingsMgr() {
   const btnOpen = document.getElementById('btn-open-web-search-settings');
@@ -25,11 +26,11 @@ export function initWebSearchSettingsMgr() {
     return;
   }
 
-  // Open modal
+  // Open inside Settings Float & Morph (level 2 under GenAI)
   if (btnOpen) {
     btnOpen.addEventListener('click', () => {
-      openWindow(modal);
       syncUIFromSettings();
+      openSettingsView('genai-web-search');
     });
   }
 
