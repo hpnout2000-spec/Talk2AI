@@ -1308,6 +1308,7 @@ export function initChat() {
     function refreshThinkingEffortUI() {
       const settings = settingsStore.get();
       const isGlm53 = settings.selected_model_type === 'glm53';
+      const isQwen4 = settings.selected_model_type === 'qwen4';
       const isPreserve = isGlm53 ? true : !!(settings.preserve_thinking ?? settings.genai_preserve_thinking);
       const preserveCheck = document.getElementById('chat-preserve-thinking-toggle-check');
       const preserveRow = document.getElementById('chat-preserve-thinking-toggle-row');
@@ -1324,14 +1325,19 @@ export function initChat() {
         }
       }
       let effort = settings.reasoning_effort || 'none';
-      const qwenEnabled = !isGlm53 && !!settings.qwen35_thinking_support;
-      const gemmaStyleEnabled = !isGlm53 && !!((settings.selected_model_type === 'gemma4' || settings.gemma4_support) && settings.change_gemma4_thinking_style);
+      const qwenEnabled = !isGlm53 && !isQwen4 && !!settings.qwen35_thinking_support;
+      const gemmaStyleEnabled = !isGlm53 && !isQwen4 && !!((settings.selected_model_type === 'gemma4' || settings.gemma4_support) && settings.change_gemma4_thinking_style);
       const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
       if (isGlm53) {
         if (!['low', 'high', 'max'].includes(effort)) {
           effort = 'max';
           settingsStore.update('reasoning_effort', 'max');
+        }
+      } else if (isQwen4) {
+        if (!['none', 'low', 'high', 'xhigh'].includes(effort)) {
+          effort = 'high';
+          settingsStore.update('reasoning_effort', 'high');
         }
       } else if (simplifiedEffort) {
         if (effort !== 'none' && effort !== 'medium' && effort !== 'high') {
@@ -1348,6 +1354,8 @@ export function initChat() {
         if (levelSpan) {
           if (isGlm53) {
             levelSpan.textContent = effort === 'low' ? 'Low' : (effort === 'high' ? 'High' : 'Max');
+          } else if (isQwen4) {
+            levelSpan.textContent = effort === 'xhigh' ? 'xHigh' : (effort.charAt(0).toUpperCase() + effort.slice(1));
           } else if (simplifiedEffort) {
             levelSpan.textContent = effort === 'medium' ? 'Lite' : 'High';
           } else {
@@ -1359,31 +1367,21 @@ export function initChat() {
       dropdown.querySelectorAll('.effort-option').forEach(opt => {
         const val = opt.dataset.value;
         if (isGlm53) {
-          if (val === 'low') {
-            opt.textContent = 'Low';
-            opt.style.display = '';
-          } else if (val === 'high') {
-            opt.textContent = 'High';
-            opt.style.display = '';
-          } else if (val === 'max') {
-            opt.textContent = 'Max';
-            opt.style.display = '';
-          } else {
-            opt.style.display = 'none';
-          }
+          if (val === 'low') { opt.textContent = 'Low'; opt.style.display = ''; }
+          else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
+          else if (val === 'max') { opt.textContent = 'Max'; opt.style.display = ''; }
+          else { opt.style.display = 'none'; }
+        } else if (isQwen4) {
+          if (val === 'none') { opt.textContent = 'Off'; opt.style.display = ''; }
+          else if (val === 'low') { opt.textContent = 'Low'; opt.style.display = ''; }
+          else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
+          else if (val === 'xhigh') { opt.textContent = 'xHigh'; opt.style.display = ''; }
+          else { opt.style.display = 'none'; }
         } else if (simplifiedEffort) {
-          if (val === 'none') {
-            opt.textContent = 'Off';
-            opt.style.display = '';
-          } else if (val === 'medium') {
-            opt.textContent = 'Lite';
-            opt.style.display = '';
-          } else if (val === 'high') {
-            opt.textContent = 'High';
-            opt.style.display = '';
-          } else {
-            opt.style.display = 'none';
-          }
+          if (val === 'none') { opt.textContent = 'Off'; opt.style.display = ''; }
+          else if (val === 'medium') { opt.textContent = 'Lite'; opt.style.display = ''; }
+          else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
+          else { opt.style.display = 'none'; }
         } else {
           if (val === 'none') opt.textContent = 'None';
           else if (val === 'minimal') opt.textContent = 'Minimal';
@@ -1391,6 +1389,7 @@ export function initChat() {
           else if (val === 'medium') opt.textContent = 'Medium';
           else if (val === 'high') opt.textContent = 'High';
           else if (val === 'max') opt.textContent = 'Max';
+          else if (val === 'xhigh') opt.textContent = 'xHigh';
           opt.style.display = '';
         }
         opt.classList.toggle('selected', val === effort);
@@ -1432,8 +1431,9 @@ export function initChat() {
         const currentSettings = settingsStore.get();
         const currentEffort = currentSettings.reasoning_effort || 'none';
         const isGlm53 = currentSettings.selected_model_type === 'glm53';
-        const qwenEnabled = !isGlm53 && !!currentSettings.qwen35_thinking_support;
-        const gemmaStyleEnabled = !isGlm53 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
+        const isQwen4 = currentSettings.selected_model_type === 'qwen4';
+        const qwenEnabled = !isGlm53 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
+        const gemmaStyleEnabled = !isGlm53 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
         const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
         if (isGlm53) {
@@ -1442,6 +1442,13 @@ export function initChat() {
           else if (currentEffort === 'high') nextEffort = 'max';
           else nextEffort = 'low';
           settingsStore.save({ ...currentSettings, reasoning_effort: nextEffort, genai_reasoning_effort: nextEffort });
+        } else if (isQwen4) {
+          const order = ['none', 'low', 'high', 'xhigh'];
+          const idx = order.indexOf(currentEffort);
+          const nextEffort = order[(idx + 1) % order.length];
+          const updateData = { ...currentSettings, reasoning_effort: nextEffort, genai_reasoning_effort: nextEffort };
+          if (currentEffort !== 'none') updateData.previous_reasoning_effort = currentEffort;
+          settingsStore.save(updateData);
         } else if (currentEffort !== 'none') {
           settingsStore.save({ ...settingsStore.get(), reasoning_effort: 'none', previous_reasoning_effort: currentEffort });
         } else {
@@ -1465,8 +1472,9 @@ export function initChat() {
       if (!value || value === 'extended') return;
       const cur = settingsStore.get();
       const isGlm53 = cur.selected_model_type === 'glm53';
+      const isQwen4 = cur.selected_model_type === 'qwen4';
       const updateData = { reasoning_effort: value };
-      if (isGlm53) {
+      if (isGlm53 || isQwen4) {
         updateData.genai_reasoning_effort = value;
       }
       if (value !== 'none') {

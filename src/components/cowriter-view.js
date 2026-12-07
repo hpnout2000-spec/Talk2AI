@@ -688,10 +688,13 @@ function updateReasoningUI() {
   if (!btnReasoning) return;
   const settings = settingsStore.get();
   let activeEffort = settings.reasoning_effort || 'none';
-  const qwenEnabled = !!settings.qwen35_thinking_support;
+  const isQwen4 = settings.selected_model_type === 'qwen4';
+  const qwenEnabled = !isQwen4 && !!settings.qwen35_thinking_support;
   const gemmaStyleEnabled = !!(settings.gemma4_support && settings.change_gemma4_thinking_style);
   const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
-  if (simplifiedEffort) {
+  if (isQwen4) {
+    if (!['none', 'low', 'high', 'xhigh'].includes(activeEffort)) activeEffort = 'none';
+  } else if (simplifiedEffort) {
     if (activeEffort !== 'none' && activeEffort !== 'medium' && activeEffort !== 'high') {
       activeEffort = 'none';
     }
@@ -702,31 +705,32 @@ function updateReasoningUI() {
     btnReasoning.title = 'Reasoning: Off';
   } else {
     btnReasoning.style.color = 'var(--text-accent)';
-    const displayVal = simplifiedEffort ? (activeEffort === 'medium' ? 'Lite' : 'High') : activeEffort;
+    const displayVal = isQwen4
+      ? (activeEffort === 'xhigh' ? 'xHigh' : activeEffort.charAt(0).toUpperCase() + activeEffort.slice(1))
+      : (simplifiedEffort ? (activeEffort === 'medium' ? 'Lite' : 'High') : activeEffort);
     btnReasoning.title = `Reasoning: ${displayVal}`;
   }
   
   if (reasoningMenu) {
     reasoningMenu.querySelectorAll('.reasoning-option').forEach(option => {
       const val = option.dataset.value;
-      if (simplifiedEffort) {
-        if (val === 'none') {
-          option.textContent = 'Off';
-          option.style.display = '';
-        } else if (val === 'medium') {
-          option.textContent = 'Lite';
-          option.style.display = '';
-        } else if (val === 'high') {
-          option.textContent = 'High';
-          option.style.display = '';
-        } else {
-          option.style.display = 'none';
-        }
+      if (isQwen4) {
+        if (val === 'none') { option.textContent = 'Off'; option.style.display = ''; }
+        else if (val === 'low') { option.textContent = 'Low'; option.style.display = ''; }
+        else if (val === 'high') { option.textContent = 'High'; option.style.display = ''; }
+        else if (val === 'xhigh') { option.textContent = 'xHigh'; option.style.display = ''; }
+        else { option.style.display = 'none'; }
+      } else if (simplifiedEffort) {
+        if (val === 'none') { option.textContent = 'Off'; option.style.display = ''; }
+        else if (val === 'medium') { option.textContent = 'Lite'; option.style.display = ''; }
+        else if (val === 'high') { option.textContent = 'High'; option.style.display = ''; }
+        else { option.style.display = 'none'; }
       } else {
         if (val === 'none') option.textContent = 'None';
         else if (val === 'low') option.textContent = 'Low';
         else if (val === 'medium') option.textContent = 'Medium';
         else if (val === 'high') option.textContent = 'High';
+        else if (val === 'xhigh') option.textContent = 'xHigh';
         option.style.display = '';
       }
       if (val === activeEffort) {
@@ -741,7 +745,8 @@ function updateReasoningUI() {
 async function toggleReasoningEffort() {
   const settings = settingsStore.get();
   const current = settings.reasoning_effort || 'none';
-  const qwenEnabled = !!settings.qwen35_thinking_support;
+  const isQwen4 = settings.selected_model_type === 'qwen4';
+  const qwenEnabled = !isQwen4 && !!settings.qwen35_thinking_support;
   const gemmaStyleEnabled = !!(settings.gemma4_support && settings.change_gemma4_thinking_style);
   const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
   
@@ -752,14 +757,18 @@ async function toggleReasoningEffort() {
     });
     showToast('Reasoning effort turned OFF', 'info');
   } else {
-    let prev = settings.previous_reasoning_effort || 'medium';
-    if (simplifiedEffort && prev !== 'none' && prev !== 'medium' && prev !== 'high') {
+    let prev = settings.previous_reasoning_effort || (isQwen4 ? 'high' : 'medium');
+    if (isQwen4 && !['none', 'low', 'high', 'xhigh'].includes(prev)) {
+      prev = 'high';
+    } else if (simplifiedEffort && prev !== 'none' && prev !== 'medium' && prev !== 'high') {
       prev = 'medium';
     }
     await settingsStore.save({
       reasoning_effort: prev
     });
-    const displayVal = simplifiedEffort ? (prev === 'medium' ? 'Lite' : 'High') : prev;
+    const displayVal = isQwen4
+      ? (prev === 'xhigh' ? 'xHigh' : prev.charAt(0).toUpperCase() + prev.slice(1))
+      : (simplifiedEffort ? (prev === 'medium' ? 'Lite' : 'High') : prev);
     showToast(`Reasoning effort turned ON (${displayVal})`, 'info');
   }
   updateReasoningUI();

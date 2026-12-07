@@ -552,22 +552,33 @@ function applyModelSelection(modelType) {
   const labelEl = document.getElementById('chosen-model-label');
   const gemmaOptions = document.getElementById('model-options-gemma4');
   const glmOptions = document.getElementById('model-options-glm53');
+  const qwen4Options = document.getElementById('model-options-qwen4');
   const options = document.querySelectorAll('.choose-model-option');
 
   if (labelEl) {
-    labelEl.textContent = modelType === 'glm53' ? 'GLM 5.3 (flash)' : 'Gemma 4';
+    const labels = { glm53: 'GLM 5.3 (flash)', gemma4: 'Gemma 4', qwen4: 'Qwen 4', none: 'None' };
+    labelEl.textContent = labels[modelType] || 'Gemma 4';
   }
 
   if (gemmaOptions && glmOptions) {
-    if (modelType === 'glm53') {
-      glmOptions.style.display = 'flex';
-      gemmaOptions.style.display = 'none';
-    } else {
-      gemmaOptions.style.display = 'flex';
-      glmOptions.style.display = 'none';
+    const showGlm = modelType === 'glm53';
+    const showQwen4 = modelType === 'qwen4';
+    const showGemma = modelType === 'gemma4';
+
+    glmOptions.style.display = showGlm ? 'flex' : 'none';
+    if (qwen4Options) qwen4Options.style.display = showQwen4 ? 'flex' : 'none';
+    gemmaOptions.style.display = showGemma ? 'flex' : 'none';
+
+    if (showGemma) {
       const gemmaCheck = document.getElementById('setting-gemma4-support');
       if (gemmaCheck && !gemmaCheck.checked) {
         gemmaCheck.checked = true;
+      }
+      updateGemmaSubsettingsState();
+    } else {
+      const gemmaCheck = document.getElementById('setting-gemma4-support');
+      if (gemmaCheck && gemmaCheck.checked && modelType !== 'gemma4') {
+        gemmaCheck.checked = false;
       }
       updateGemmaSubsettingsState();
     }
@@ -638,13 +649,26 @@ function initConnectionModelSelector() {
         const updateData = { selected_model_type: model };
         if (model === 'glm53') {
           updateData.glm53_thinking_support = true;
+        } else if (model === 'qwen4') {
+          updateData.glm53_thinking_support = false;
+          updateData.qwen4_thinking_support = true;
+          // Qwen 4 official levels: off/low/high/xhigh
+          if (!['none', 'low', 'high', 'xhigh'].includes(cur.reasoning_effort)) {
+            updateData.reasoning_effort = 'high';
+          }
+          if (!['none', 'low', 'high', 'xhigh', 'auto'].includes(cur.genai_reasoning_effort)) {
+            updateData.genai_reasoning_effort = 'high';
+          }
+          if (!['low', 'high', 'xhigh'].includes(cur.global_tools_reasoning_effort)) {
+            updateData.global_tools_reasoning_effort = 'xhigh';
+          }
         } else if (model === 'gemma4') {
           updateData.glm53_thinking_support = false;
           updateData.gemma4_support = true;
-          if (cur.reasoning_effort === 'max') {
+          if (cur.reasoning_effort === 'max' || cur.reasoning_effort === 'xhigh') {
             updateData.reasoning_effort = 'high';
           }
-          if (cur.genai_reasoning_effort === 'max') {
+          if (cur.genai_reasoning_effort === 'max' || cur.genai_reasoning_effort === 'xhigh') {
             updateData.genai_reasoning_effort = 'high';
           }
         }
@@ -666,8 +690,10 @@ function initConnectionModelSelector() {
         ...cur,
         global_tools_reasoning_effort: level
       });
-      effortPills.forEach(p => p.classList.toggle('active', p.dataset.level === level));
-      showToast(`Global thinking level set to ${level.toUpperCase()}`);
+      const container = pill.closest('.glm-effort-pills');
+      const scoped = container ? container.querySelectorAll('.glm-effort-pill') : effortPills;
+      scoped.forEach(p => p.classList.toggle('active', p.dataset.level === level));
+      showToast(`Global thinking level set to ${level === 'xhigh' ? 'xHigh' : level.toUpperCase()}`);
     });
   });
 
@@ -777,6 +803,95 @@ function initConnectionModelSelector() {
       showToast('Set reccomended settings applied to Generation & GenAI (Temp 1.0, Top P 0.95)');
     });
   }
+
+  const btnSetQwen4Recommended = document.getElementById('btn-set-qwen4-recommended');
+  if (btnSetQwen4Recommended) {
+    btnSetQwen4Recommended.addEventListener('click', async () => {
+      const cur = settingsStore.get();
+      const effort = ['none', 'low', 'high', 'xhigh'].includes(cur.reasoning_effort) ? cur.reasoning_effort : 'high';
+      const isReasoning = effort !== 'none';
+
+      const nonThinking = {
+        temperature: 0.7,
+        top_p: 0.8,
+        top_k: 20,
+        presence_penalty: 1.5,
+        min_p: 0.05,
+        min_p_enabled: false,
+        adaptive_target: 0.8,
+        adaptive_target_enabled: false,
+        adaptive_decay: 0.9,
+        adaptive_decay_enabled: false,
+        rep_penalty: 1.0,
+        smoothing_factor: 0,
+        dynatemp_enabled: false,
+        dry_multiplier_enabled: false,
+        typical_p_enabled: false,
+        frequency_penalty_enabled: false,
+        top_a_enabled: false,
+        tfs_enabled: false,
+        mirostat_enabled: false,
+        xtc_enabled: false,
+        top_n_sigma_enabled: false,
+        rep_pen_range_enabled: false
+      };
+      const thinking = {
+        temperature: 1.0,
+        top_p: 0.95,
+        top_k: 20,
+        presence_penalty: 0.0
+      };
+      const active = isReasoning ? { ...nonThinking, ...thinking } : nonThinking;
+
+      const updated = {
+        ...cur,
+        selected_model_type: 'qwen4',
+        qwen4_thinking_support: true,
+        active_generation_preset_id: 'qwen4',
+        active_genai_generation_preset_id: 'qwen4',
+        ...active,
+        ...Object.fromEntries(Object.entries(active).map(([k, v]) => [`genai_${k}`, v])),
+        reasoning_effort: effort,
+        genai_reasoning_effort: ['none', 'low', 'high', 'xhigh', 'auto'].includes(cur.genai_reasoning_effort) ? cur.genai_reasoning_effort : effort,
+        global_tools_reasoning_effort: ['low', 'high', 'xhigh'].includes(cur.global_tools_reasoning_effort) ? cur.global_tools_reasoning_effort : 'xhigh'
+      };
+
+      if (Array.isArray(updated.generation_presets)) {
+        const pIndex = updated.generation_presets.findIndex(p => p.id === 'qwen4');
+        const qwen4PresetData = {
+          id: 'qwen4',
+          name: 'Qwen 4',
+          completion_mode: 'chat_completion',
+          active_instruct_template_id: 'chatml',
+          active_context_template_id: 'standard',
+          max_tokens: 4096,
+          ...nonThinking,
+          force_reasoning: false,
+          reasoning_tag_open: '<think>',
+          reasoning_tag_close: '</think>',
+          dry_multiplier: 0.8,
+          dry_base: 1.75,
+          dry_allowed_length: 2,
+          dry_sequence_breakers: ["\n", ":", "\"", "*"],
+          is_sync: false,
+          preset_mode: 'thinking',
+          thinking_settings: { ...nonThinking, ...thinking }
+        };
+        if (pIndex >= 0) {
+          updated.generation_presets[pIndex] = { ...updated.generation_presets[pIndex], ...qwen4PresetData };
+        } else {
+          updated.generation_presets.unshift(qwen4PresetData);
+        }
+      }
+
+      await settingsStore.save(updated);
+      loadSettingsToUI();
+      if (window.refreshThinkingEffortUI) window.refreshThinkingEffortUI();
+      if (window.refreshGenAIThinkingEffortUI) window.refreshGenAIThinkingEffortUI();
+      if (window.updateReasoningUI) window.updateReasoningUI();
+      showToast('Qwen 4 recommended settings applied (Reasoning: 1.0/0.95/20, No-thinking: 0.7/0.8/20, PP 1.5)');
+    });
+  }
 }
 
 function initConnectionAdvancedAccordion() {
@@ -869,9 +984,16 @@ function loadSettingsToUI() {
   checkField('setting-gemma4-google-thinking-preset', settings.gemma4_google_thinking_preset !== false);
   applyModelSelection(settings.selected_model_type || 'glm53');
   checkField('setting-glm53-thinking-support', (settings.selected_model_type || 'glm53') === 'glm53');
+  checkField('setting-qwen4-thinking-support', (settings.selected_model_type || 'glm53') === 'qwen4');
   checkField('setting-glm53-clear-thinking', settings.glm53_clear_thinking !== false);
-  const glmEffortLevel = ['low', 'high', 'max'].includes(settings.global_tools_reasoning_effort) ? settings.global_tools_reasoning_effort : 'max';
-  document.querySelectorAll('.glm-effort-pill').forEach(pill => {
+  const allowedEfforts = ['low', 'high', 'max', 'xhigh'];
+  const glmEffortLevel = allowedEfforts.includes(settings.global_tools_reasoning_effort)
+    ? settings.global_tools_reasoning_effort
+    : ((settings.selected_model_type === 'qwen4') ? 'xhigh' : 'max');
+  document.querySelectorAll('#glm-effort-pills .glm-effort-pill').forEach(pill => {
+    pill.classList.toggle('active', pill.dataset.level === glmEffortLevel);
+  });
+  document.querySelectorAll('#qwen4-effort-pills .glm-effort-pill').forEach(pill => {
     pill.classList.toggle('active', pill.dataset.level === glmEffortLevel);
   });
   checkField('setting-legacy-jinja-support', settings.legacy_jinja_support);
@@ -1005,8 +1127,13 @@ async function saveSettings() {
     gemma4_google_thinking_preset: getChecked('setting-gemma4-google-thinking-preset'),
     selected_model_type: currentSelectedModelType,
     glm53_thinking_support: currentSelectedModelType === 'glm53',
+    qwen4_thinking_support: currentSelectedModelType === 'qwen4',
     glm53_clear_thinking: getChecked('setting-glm53-clear-thinking'),
-    global_tools_reasoning_effort: document.querySelector('.glm-effort-pill.active')?.dataset.level || current.global_tools_reasoning_effort || 'max',
+    global_tools_reasoning_effort: (() => {
+      const containerId = currentSelectedModelType === 'qwen4' ? 'qwen4-effort-pills' : 'glm-effort-pills';
+      const active = document.querySelector(`#${containerId} .glm-effort-pill.active`)?.dataset.level;
+      return active || current.global_tools_reasoning_effort || (currentSelectedModelType === 'qwen4' ? 'xhigh' : 'max');
+    })(),
     legacy_jinja_support: getChecked('setting-legacy-jinja-support'),
     jinja_adaptive_thinking: getChecked('setting-jinja-adaptive-thinking'),
     preserve_thinking: getChecked('setting-preserve-thinking'),

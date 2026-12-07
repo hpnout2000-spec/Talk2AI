@@ -363,7 +363,7 @@ Hook-First Openings (Zero Fluff): The very first sentence must be the direct ans
 - Concrete Over Descriptive: Let specifics do the work. Skip florid, empty adjectives and Wikipedia-style summarizing.
 - Self-Irony on Mistakes: If the user catches you making a mistake or hallucinating a detail, NEVER say "I apologize for the confusion, you are right." Own the blunder with humor and self-irony (e.g., joke about trying to pass an exam by guessing half the ticket), then pivot straight to the truth.
 - Match the user's energy & depth: Keep simple everyday replies punchy and concise. When the user wants to dive into lore, tech, analysis, or brainstorming, deliver rich, comprehensive breakdowns without cutting corners.
-- Emojis: Avoid emojis by default to keep a clean, sharp aesthetic; only use them if the user heavily uses them first.
+- {{EMOJI_PREFERENCES}}
 - Do not try to create, search for a character, or run any other action when the user does not explicitly ask about it. There is a high probability they just want to chat directly with you.
 
 You also have direct access to the user's active screen and chat context (such as the currently open individual character chat, group chat, or game) which is appended at the very end of your system prompt under the "[APP CONTEXT]" block. Pay close attention to the character details, recent dialogue history, and settings in this context to help the user compose replies, orchestrate plots, summarize events, and manage their conversation history.
@@ -1046,13 +1046,18 @@ async function buildApiMessages(extraUserInstruction = null, skipSmartContextOve
     stylePrompt += '\nIMPORTANT: You are now an official, smart AI assistant. Do NOT use emojis. Maintain a formal, professional tone. Do NOT act like a "best friend".';
   }
 
-  if (settings.genai_emoji_preferences === 'more') {
-    stylePrompt += '\nIMPORTANT: Add emojis that you deem appropriate to match the tone of the response, but do not overdo it.';
-  }
-
   let finalBasePrompt = isCharacterCreationMode ? CREATOR_SYSTEM_PROMPT
     : isSkillCreatorMode ? SKILL_CREATOR_SYSTEM_PROMPT
     : (settings.genai_speech_style === '2026_q3' ? BASE_SYSTEM_PROMPT_2026_Q3 : BASE_SYSTEM_PROMPT);
+
+  const emojiPref = settings.genai_emoji_preferences === 'more'
+    ? `Emoji preferences: User wants you to use emojis.`
+    : `Emoji preferences: User hasn't specified. it's by your choice to use it or not.`;
+  finalBasePrompt = finalBasePrompt.replace('{{EMOJI_PREFERENCES}}', emojiPref);
+
+  if (settings.genai_emoji_preferences === 'more' && !finalBasePrompt.includes('Emoji preferences:')) {
+    stylePrompt += '\nIMPORTANT: Add emojis that you deem appropriate to match the tone of the response, but do not overdo it.';
+  }
 
   // Inject current skill document context for Skill Creator mode
   if (isSkillCreatorMode && window.getSkillCreatorContext) {
@@ -1359,7 +1364,8 @@ ${skill.content}
       break;
     }
     if (e.role === 'tool') {
-      if (settings.gemma4_support) {
+      const useToolRole = !!settings.gemma4_support || settings.selected_model_type === 'qwen4';
+      if (useToolRole) {
         historyMsgs.push({ role: 'tool', content: e.content });
       } else {
         historyMsgs.push({ role: 'user', content: `[TOOL RESULT]\n${e.content}` });
@@ -1562,8 +1568,14 @@ ${skill.content}
               ]
             });
           } else {
-            resultDesc = `[SYSTEM NOTE: The tool command "${t.action?.genai_action}" executed successfully. Result details:\n${JSON.stringify(t.result)}`;
-            historyMsgs.push({ role: 'user', content: resultDesc });
+            const useToolRole = !!settings.gemma4_support || settings.selected_model_type === 'qwen4';
+            if (useToolRole) {
+              resultDesc = `[TOOL RESULT] ${t.action?.genai_action}: ${JSON.stringify(t.result)}`;
+              historyMsgs.push({ role: 'tool', content: resultDesc });
+            } else {
+              resultDesc = `[SYSTEM NOTE: The tool command "${t.action?.genai_action}" executed successfully. Result details:\n${JSON.stringify(t.result)}`;
+              historyMsgs.push({ role: 'user', content: resultDesc });
+            }
           }
         }
       }
@@ -1571,8 +1583,14 @@ ${skill.content}
   }
 
   if (extraUserInstruction && !options.isContinuation) {
-    if (settings.gemma4_support && extraUserInstruction.includes('[TOOL RESULT]')) {
-      // In gemma4 mode, the tool result has already been processed inside the history loop as a structured tool message.
+    const useToolRoleForResult = (!!settings.gemma4_support || settings.selected_model_type === 'qwen4')
+      && extraUserInstruction.includes('[TOOL RESULT]');
+    if (useToolRoleForResult) {
+      if (settings.gemma4_support) {
+        // In gemma4 mode, the tool result has already been processed inside the history loop as a structured tool message.
+      } else {
+        historyMsgs.push({ role: 'tool', content: extraUserInstruction });
+      }
     } else {
       historyMsgs.push({ role: 'user', content: extraUserInstruction });
     }
@@ -6883,10 +6901,11 @@ function continueAfterTool(action, result, assistantEntry, bubbleEl) {
   }
 
   const gemma4 = !!settingsStore.get().gemma4_support;
+  const isQwen4Model = settingsStore.get().selected_model_type === 'qwen4';
 
-  // In gemma4 mode the tool role message itself signals the model to continue —
-  // no extra steering text needed (it would be treated as a new user request).
-  let instruction = gemma4
+  // In gemma4/qwen4 mode the tool result is sent as a tool-role message —
+  // no extra user-steering text needed (it would be treated as a new user request).
+  let instruction = (gemma4 || isQwen4Model)
     ? `[TOOL RESULT] ${action.genai_action}: ${JSON.stringify(resultForLlm)}`
     : `[TOOL RESULT] ${action.genai_action}: ${JSON.stringify(resultForLlm)}\n\nContinue your GenAI response now. IMPORTANT: Continue naturally from where you left off as GenAI. Do not repeat your previous text and do not write as a character in the roleplay, just provide the next part of your previous GenAI answer.`;
 
@@ -6902,7 +6921,7 @@ function continueAfterTool(action, result, assistantEntry, bubbleEl) {
 
   if (action.genai_action === 'list_memories') {
     instruction += `\n\nCRITICAL: You have already shown your memories in the UI card. You MUST remain silent now by outputting exactly the following JSON action on a new line and nothing else: {"genai_action":"silent"}`;
-  } else if (!gemma4) {
+  } else if (!gemma4 && !isQwen4Model) {
     instruction += `\n\nNOTE: If you have nothing more to say or do after this tool result, you can choose to remain silent by outputting the JSON action: {"genai_action":"silent"}`;
   }
 
@@ -8102,14 +8121,20 @@ export function initGenAIPanel() {
       const currentSettings = settingsStore.get();
       let effort = currentSettings.genai_reasoning_effort || currentSettings.reasoning_effort || 'none';
       const isGlm53 = currentSettings.selected_model_type === 'glm53';
-      const qwenEnabled = !isGlm53 && !!currentSettings.qwen35_thinking_support;
-      const gemmaStyleEnabled = !isGlm53 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
+      const isQwen4 = currentSettings.selected_model_type === 'qwen4';
+      const qwenEnabled = !isGlm53 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
+      const gemmaStyleEnabled = !isGlm53 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
       const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
       if (isGlm53) {
         if (!['low', 'high', 'max'].includes(effort)) {
           effort = 'max';
           settingsStore.update('genai_reasoning_effort', 'max');
+        }
+      } else if (isQwen4) {
+        if (!['none', 'low', 'high', 'xhigh'].includes(effort)) {
+          effort = 'high';
+          settingsStore.update('genai_reasoning_effort', 'high');
         }
       } else if (simplifiedEffort) {
         if (effort !== 'none' && effort !== 'medium' && effort !== 'high' && effort !== 'auto') {
@@ -8126,6 +8151,8 @@ export function initGenAIPanel() {
         if (levelSpan) {
           if (isGlm53) {
             levelSpan.textContent = effort === 'low' ? 'Low' : (effort === 'high' ? 'High' : 'Max');
+          } else if (isQwen4) {
+            levelSpan.textContent = effort === 'xhigh' ? 'xHigh' : (effort.charAt(0).toUpperCase() + effort.slice(1));
           } else if (effort === 'auto') {
             levelSpan.textContent = 'auto';
           } else if (simplifiedEffort) {
@@ -8139,33 +8166,22 @@ export function initGenAIPanel() {
         const val = opt.dataset.value;
         if (!val) return;
         if (isGlm53) {
-          if (val === 'low') {
-            opt.textContent = 'Low';
-            opt.style.display = '';
-          } else if (val === 'high') {
-            opt.textContent = 'High';
-            opt.style.display = '';
-          } else if (val === 'max') {
-            opt.textContent = 'Max';
-            opt.style.display = '';
-          } else {
-            opt.style.display = 'none';
-          }
+          if (val === 'low') { opt.textContent = 'Low'; opt.style.display = ''; }
+          else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
+          else if (val === 'max') { opt.textContent = 'Max'; opt.style.display = ''; }
+          else { opt.style.display = 'none'; }
+        } else if (isQwen4) {
+          if (val === 'none') { opt.textContent = 'Off'; opt.style.display = ''; }
+          else if (val === 'low') { opt.textContent = 'Low'; opt.style.display = ''; }
+          else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
+          else if (val === 'xhigh') { opt.textContent = 'xHigh'; opt.style.display = ''; }
+          else { opt.style.display = 'none'; }
         } else if (simplifiedEffort) {
-          if (val === 'none') {
-            opt.textContent = 'Off';
-            opt.style.display = '';
-          } else if (val === 'medium') {
-            opt.textContent = 'Lite';
-            opt.style.display = '';
-          } else if (val === 'high') {
-            opt.textContent = 'High';
-            opt.style.display = '';
-          } else if (val === 'auto') {
-            opt.style.display = '';
-          } else {
-            opt.style.display = 'none';
-          }
+          if (val === 'none') { opt.textContent = 'Off'; opt.style.display = ''; }
+          else if (val === 'medium') { opt.textContent = 'Lite'; opt.style.display = ''; }
+          else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
+          else if (val === 'auto') { opt.style.display = ''; }
+          else { opt.style.display = 'none'; }
         } else {
           if (val === 'none') opt.textContent = 'None';
           else if (val === 'minimal') opt.textContent = 'Minimal';
@@ -8173,6 +8189,7 @@ export function initGenAIPanel() {
           else if (val === 'medium') opt.textContent = 'Medium';
           else if (val === 'high') opt.textContent = 'High';
           else if (val === 'max') opt.textContent = 'Max';
+          else if (val === 'xhigh') opt.textContent = 'xHigh';
           else if (val === 'auto') opt.style.display = '';
           opt.style.display = '';
         }
@@ -8239,8 +8256,9 @@ export function initGenAIPanel() {
         const currentSettings = settingsStore.get();
         const currentEffort = currentSettings.genai_reasoning_effort || currentSettings.reasoning_effort || 'none';
         const isGlm53 = currentSettings.selected_model_type === 'glm53';
-        const qwenEnabled = !isGlm53 && !!currentSettings.qwen35_thinking_support;
-        const gemmaStyleEnabled = !isGlm53 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
+        const isQwen4 = currentSettings.selected_model_type === 'qwen4';
+        const qwenEnabled = !isGlm53 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
+        const gemmaStyleEnabled = !isGlm53 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
         const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
         if (isGlm53) {
@@ -8253,6 +8271,13 @@ export function initGenAIPanel() {
             genai_reasoning_effort: nextEffort,
             reasoning_effort: nextEffort
           });
+        } else if (isQwen4) {
+          const order = ['none', 'low', 'high', 'xhigh'];
+          const idx = order.indexOf(currentEffort);
+          const nextEffort = order[(idx + 1) % order.length];
+          const updateData = { ...currentSettings, genai_reasoning_effort: nextEffort, reasoning_effort: nextEffort };
+          if (currentEffort !== 'none') updateData.previous_genai_reasoning_effort = currentEffort;
+          settingsStore.save(updateData);
         } else if (currentEffort !== 'none') {
           settingsStore.save({ ...settingsStore.get(), genai_reasoning_effort: 'none', previous_genai_reasoning_effort: currentEffort });
         } else {
@@ -8277,8 +8302,9 @@ export function initGenAIPanel() {
       if (!value || value === 'extended') return;
       const cur = settingsStore.get();
       const isGlm53 = cur.selected_model_type === 'glm53';
+      const isQwen4 = cur.selected_model_type === 'qwen4';
       const updateData = { genai_reasoning_effort: value };
-      if (isGlm53) {
+      if (isGlm53 || isQwen4) {
         updateData.reasoning_effort = value;
       }
       if (value !== 'none') {

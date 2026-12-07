@@ -421,6 +421,10 @@ export const api = {
         } else if (effort === 'medium') {
           effort = 'high';
         }
+      } else if (settings.selected_model_type === 'qwen4') {
+        if (!effort || effort === 'minimal' || effort === 'medium') {
+          effort = (isTool ? (settings.global_tools_reasoning_effort || 'xhigh') : (effort === 'medium' ? 'high' : 'none'));
+        }
       }
       const activePresetId = isGenAI ? (settings.active_genai_generation_preset_id || 'default') : (settings.active_generation_preset_id || 'default');
       const activePreset = (settings.generation_presets || []).find(p => p.id === activePresetId);
@@ -708,20 +712,34 @@ export const api = {
         }
       }
 
+      const isGlm53 = settings.selected_model_type === 'glm53';
+      const isQwen4 = settings.selected_model_type === 'qwen4';
+      const wireEffort = (isQwen4 && effort === 'none') ? 'off' : effort;
+
       // Add reasoning_effort parameter (KoboldCpp parameter for thinking budget)
-      if (effort) {
-        body.reasoning_effort = effort;
+      if (wireEffort) {
+        body.reasoning_effort = wireEffort;
       }
       if (options.thinking_budget !== undefined) {
         body.thinking_budget = options.thinking_budget;
       }
 
-      const isGlm53 = settings.selected_model_type === 'glm53';
       if (settings.jinja_adaptive_thinking ?? true) {
-        body.chat_template_kwargs = {
-          enable_thinking: options.isContinuation ? false : (isGlm53 ? true : !!(effort && effort !== 'none')),
-          ...(isGlm53 ? { clear_thinking: options.isContinuation ? false : (settings.glm53_clear_thinking !== false) } : {})
-        };
+        if (isQwen4) {
+          const qwenThinkingEnabled = !options.isContinuation && !!(effort && effort !== 'none');
+          body.chat_template_kwargs = qwenThinkingEnabled
+            ? { enable_thinking: true }
+            : {}; // When disabled, send reasoning_effort="off" only (no enable_thinking:false)
+          // Keep object empty-safe: omit chat_template_kwargs entirely when disabled to avoid conflicts.
+          if (!qwenThinkingEnabled) {
+            delete body.chat_template_kwargs;
+          }
+        } else {
+          body.chat_template_kwargs = {
+            enable_thinking: options.isContinuation ? false : (isGlm53 ? true : !!(effort && effort !== 'none')),
+            ...(isGlm53 ? { clear_thinking: options.isContinuation ? false : (settings.glm53_clear_thinking !== false) } : {})
+          };
+        }
       }
 
       try {
@@ -1232,7 +1250,8 @@ Keep the summary under 300 words. Write only the summary itself in ${language}, 
 
     const settings = settingsStore.get();
     const isGlm53 = settings.selected_model_type === 'glm53';
-    const reasoningEffort = isGlm53 ? (settings.global_tools_reasoning_effort || 'max') : 'none';
+    const isQwen4 = settings.selected_model_type === 'qwen4';
+    const reasoningEffort = (isGlm53 || isQwen4) ? (settings.global_tools_reasoning_effort || (isQwen4 ? 'xhigh' : 'max')) : 'none';
 
     try {
       const res = await this.chatCompletion(messages, {
@@ -1314,9 +1333,10 @@ Please write the summary of the conversation following all mandatory rules.`;
 
     const settings = settingsStore.get();
     const isGlm53 = settings.selected_model_type === 'glm53';
+    const isQwen4 = settings.selected_model_type === 'qwen4';
     let reasoningEffort = 'none';
-    if (isGlm53) {
-      reasoningEffort = settings.global_tools_reasoning_effort || 'max';
+    if (isGlm53 || isQwen4) {
+      reasoningEffort = settings.global_tools_reasoning_effort || (isQwen4 ? 'xhigh' : 'max');
     } else if (enableThinking) {
       reasoningEffort = settings.global_tools_reasoning_effort || (settings.reasoning_effort && settings.reasoning_effort !== 'none' ? settings.reasoning_effort : 'medium');
     }
@@ -1647,7 +1667,8 @@ CRITICAL RULES:
 
     const settings = settingsStore.get();
     const isGlm53 = settings.selected_model_type === 'glm53';
-    const toolEffort = isGlm53 ? (settings.global_tools_reasoning_effort || 'max') : 'none';
+    const isQwen4 = settings.selected_model_type === 'qwen4';
+    const toolEffort = (isGlm53 || isQwen4) ? (settings.global_tools_reasoning_effort || (isQwen4 ? 'xhigh' : 'max')) : 'none';
 
     try {
       const response = await this.chatCompletion([
