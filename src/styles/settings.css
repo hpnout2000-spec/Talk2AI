@@ -229,9 +229,10 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
-  background: rgba(255, 255, 255, 0.04) !important;
-  border: 1.5px solid rgba(255, 255, 255, 0.18) !important;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
+  background: rgba(255, 255, 255, 0.055) !important;
+  border: none !important;
+  --glass-border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
   color: var(--text-primary);
 }
 
@@ -302,7 +303,7 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   align-items: center;
   justify-content: center;
   padding: 0;
-  border-color: transparent !important;
+  --glass-border-color: transparent;
   box-shadow: none !important;
   transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
               height 0.32s cubic-bezier(0.22, 1, 0.36, 1),
@@ -310,7 +311,6 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
               margin-right 0.32s cubic-bezier(0.22, 1, 0.36, 1),
               visibility 0.32s,
               background 0.2s ease,
-              border-color 0.2s ease,
               box-shadow 0.2s ease;
   cursor: pointer;
   color: var(--text-secondary);
@@ -329,8 +329,8 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   height: 44px;
   transform: scale(1) translateX(0);
   margin-right: 0;
-  border-color: rgba(255, 255, 255, 0.18) !important;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
 }
 
 #settings-panel .settings-menu-modal.is-subview .settings-back-bubble > span {
@@ -338,10 +338,10 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 }
 
 #settings-panel .settings-back-bubble:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: rgba(255, 255, 255, 0.09) !important;
   color: var(--text-primary);
-  border-color: rgba(255, 255, 255, 0.32) !important;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 0 0 1px rgba(255, 255, 255, 0.1) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
   transform: translateY(-1px) scale(1.05);
 }
 
@@ -367,10 +367,10 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 }
 
 #settings-panel #btn-close-settings:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: rgba(255, 255, 255, 0.09) !important;
   color: var(--text-primary);
-  border-color: rgba(255, 255, 255, 0.32) !important;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 0 0 1px rgba(255, 255, 255, 0.1) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
   transform: translateY(-1px) scale(1.05);
 }
 
@@ -506,11 +506,10 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.04) !important;
-  border: 1.5px solid rgba(255, 255, 255, 0.14) !important;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3),
-              inset 0 1px 0 rgba(255, 255, 255, 0.22),
-              inset 0 0 0 1px rgba(255, 255, 255, 0.05) !important;
+  background: rgba(255, 255, 255, 0.055) !important;
+  border: none !important;
+  --glass-border-color: rgba(255, 255, 255, 0.18);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
 }
 
 #settings-panel .settings-float-footer .btn-save-settings,
@@ -530,16 +529,15 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary) !important;
-  background: rgba(255, 255, 255, 0.04) !important;
-  border: 1.5px solid rgba(255, 255, 255, 0.18) !important;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3),
-              inset 0 1px 0 rgba(255, 255, 255, 0.3),
-              inset 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
+  background: rgba(255, 255, 255, 0.055) !important;
+  border: none !important;
+  --glass-border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
+  will-change: transform;
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
-              border-color 0.2s ease,
               box-shadow 0.2s ease,
               background-color 0.2s ease,
               color 0.2s ease;
@@ -552,11 +550,9 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 
 #settings-panel .settings-float-footer .btn-save-settings:hover,
 #settings-panel .settings-float-footer .settings-float-action-btn:hover:not(:disabled) {
-  border-color: rgba(255, 255, 255, 0.32) !important;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35),
-              inset 0 1px 0 rgba(255, 255, 255, 0.4),
-              inset 0 0 0 1px rgba(255, 255, 255, 0.1) !important;
-  background: rgba(255, 255, 255, 0.08) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
+  background: rgba(255, 255, 255, 0.09) !important;
   transform: translateY(-1px);
 }
 
@@ -568,26 +564,23 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 
 #settings-panel .settings-float-footer .settings-float-action-btn:disabled {
   color: rgba(255, 255, 255, 0.36) !important;
-  border-color: rgba(255, 255, 255, 0.1) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.12);
   cursor: not-allowed;
   transform: none !important;
 }
 
 #settings-panel .settings-float-footer .settings-float-danger-btn.is-danger {
   background: rgba(239, 68, 68, 0.24) !important;
-  border-color: rgba(248, 113, 113, 0.48) !important;
+  --glass-border-color: rgba(248, 113, 113, 0.52);
   color: #fecaca !important;
-  box-shadow: 0 4px 20px rgba(239, 68, 68, 0.28),
-              inset 0 1px 0 rgba(255, 200, 200, 0.28),
-              inset 0 0 0 1px rgba(248, 113, 113, 0.12) !important;
+  box-shadow: 0 4px 20px rgba(239, 68, 68, 0.28) !important;
 }
 
 #settings-panel .settings-float-footer .settings-float-danger-btn.is-danger:hover:not(:disabled) {
   background: rgba(239, 68, 68, 0.34) !important;
-  border-color: rgba(248, 113, 113, 0.68) !important;
+  --glass-border-color: rgba(248, 113, 113, 0.72);
   color: #ffffff !important;
-  box-shadow: 0 6px 24px rgba(239, 68, 68, 0.38),
-              inset 0 1px 0 rgba(255, 220, 220, 0.36) !important;
+  box-shadow: 0 6px 24px rgba(239, 68, 68, 0.38) !important;
 }
 
 #settings-panel .settings-float-footer .btn-save-settings > *:not(.cloud-progressive-blur),

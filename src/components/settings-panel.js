@@ -181,7 +181,11 @@ export function initSettingsPanel() {
     if (card) {
       card.addEventListener('click', () => {
         loadSettingsToUI();
-        openWindow(cat.modalId);
+        if (cat.modalId === 'advanced-settings-modal') {
+          window.dispatchEvent(new CustomEvent('open-advanced-settings'));
+        } else {
+          openWindow(cat.modalId);
+        }
       });
     }
   });

@@ -1026,9 +1026,10 @@ body.sidebar-collapsed .sidebar,
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
-  background: rgba(255, 255, 255, 0.04) !important;
-  border: 1.5px solid rgba(255, 255, 255, 0.18) !important;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.3), inset 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
+  background: rgba(255, 255, 255, 0.055) !important;
+  border: none !important;
+  --glass-border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
   color: var(--text-primary);
 }
 
@@ -1078,10 +1079,10 @@ body.sidebar-collapsed .sidebar,
 }
 
 #character-modal #btn-close-character-modal:hover {
-  background: rgba(255, 255, 255, 0.08) !important;
+  background: rgba(255, 255, 255, 0.09) !important;
   color: var(--text-primary);
-  border-color: rgba(255, 255, 255, 0.32) !important;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 0 0 1px rgba(255, 255, 255, 0.1) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
   transform: translateY(-1px) scale(1.05);
 }
 
@@ -1140,26 +1141,23 @@ body.sidebar-collapsed .sidebar,
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary) !important;
-  background: rgba(255, 255, 255, 0.04) !important;
-  border: 1.5px solid rgba(255, 255, 255, 0.18) !important;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3),
-              inset 0 1px 0 rgba(255, 255, 255, 0.3),
-              inset 0 0 0 1px rgba(255, 255, 255, 0.06) !important;
+  background: rgba(255, 255, 255, 0.055) !important;
+  border: none !important;
+  --glass-border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
+  will-change: transform;
   transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
-              border-color 0.2s ease,
               box-shadow 0.2s ease,
               background-color 0.2s ease;
 }
 
 #character-modal .char-footer-btn:hover {
-  border-color: rgba(255, 255, 255, 0.32) !important;
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35),
-              inset 0 1px 0 rgba(255, 255, 255, 0.4),
-              inset 0 0 0 1px rgba(255, 255, 255, 0.1) !important;
-  background: rgba(255, 255, 255, 0.08) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.34);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
+  background: rgba(255, 255, 255, 0.09) !important;
   transform: translateY(-1px);
 }
 

@@ -359,6 +359,15 @@
   user-select: none !important;
 }
 
+/* Keep background sharp & unblurred when spatial double-blur modals (e.g. Advanced Settings) are on top */
+body.modal-no-bg-blur .sidebar.ui-stacked,
+body.modal-no-bg-blur .main-content.ui-stacked,
+body.modal-no-bg-blur .side-panel.ui-stacked,
+body.modal-no-bg-blur .right-sidebar.ui-stacked:not(.hidden) {
+  filter: none !important;
+  transform: none !important;
+}
+
 /* Modal backdrop dimming when stacked */
 /* When a modal is stacked in the background behind another modal, hide it cleanly */
 .modal.ui-stacked {

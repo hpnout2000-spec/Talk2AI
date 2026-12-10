@@ -1,81 +1,332 @@
 /* ════════════════════════════════════════════════════════════════════
-   Advanced Settings — Full Screen Menu Styles
+   Advanced Settings — Spatial Double-Blur Modular Design
    ════════════════════════════════════════════════════════════════════ */
 
-.advanced-settings-modal .modal-content {
-  max-width: 1000px;
-  width: 95vw;
-  height: 90vh;
-  max-height: 900px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-light);
-  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(20px);
+/* CRITICAL: Disable .modal's `animation: modalFadeIn ... forwards` (opacity fill-mode) on
+   #advanced-settings-modal — in Chromium an opacity `forwards` animation locks the modal
+   as a Backdrop Root and blocks ALL backdrop-filter blur inside it from seeing the chat! */
+#advanced-settings-modal:not(.closing) {
+  animation: none !important;
+  opacity: 1 !important;
+  filter: none !important;
+  transform: none !important;
 }
 
-.advanced-settings-body {
+/* Keep full-screen backdrop crisp & unblurred (mild dim only, no opacity forwards lock) */
+#advanced-settings-modal:not(.closing) .modal-backdrop,
+#advanced-settings-modal .modal-backdrop {
+  animation: none !important;
+  opacity: 1 !important;
+  background: rgba(0, 0, 0, 0.22) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+@keyframes advSpatialOpen {
+  from {
+    transform: scale(0.965) translateY(10px);
+  }
+  to {
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* Layer 1 Container: NO backdrop-filter, NO filter, NO opacity animation so Chromium
+   keeps the live chat behind visible to both Layer 1 (::before) and Layer 2 modules! */
+#advanced-settings-modal .modal-content.advanced-settings-content,
+body.advanced-animations-blur-enabled #advanced-settings-modal .modal-content.advanced-settings-content {
+  position: relative;
+  max-width: 1060px;
+  width: 94vw;
+  height: 88vh;
+  max-height: 880px;
+  padding: 14px;
+  gap: 12px;
+  border-radius: 28px !important;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+  transform: none;
+  animation: advSpatialOpen 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: auto !important;
+  border: none !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Layer 1: Outer frosted glass shell as a SIBLING pseudo-element (blur 12px) */
+#advanced-settings-modal .modal-content.advanced-settings-content::before,
+body.advanced-animations-blur-enabled #advanced-settings-modal .modal-content.advanced-settings-content::before {
+  content: '' !important;
+  display: block !important;
+  position: absolute !important;
+  inset: 0 !important;
+  z-index: 0 !important;
+  border-radius: inherit !important;
+  pointer-events: none !important;
+  background: rgba(14, 15, 20, 0.28) !important;
+  backdrop-filter: blur(12px) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(12px) saturate(1.25) !important;
+  mask-image: none !important;
+  -webkit-mask-image: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.55),
+              inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+}
+
+/* Disable legacy global frosted ::after layer */
+#advanced-settings-modal .modal-content.advanced-settings-content::after,
+body.advanced-animations-blur-enabled #advanced-settings-modal .modal-content.advanced-settings-content::after {
+  content: none !important;
+  display: none !important;
+}
+
+/* Elevate all floating module rows above Layer 1 (::before) */
+#advanced-settings-modal .modal-content.advanced-settings-content > .modal-header,
+#advanced-settings-modal .modal-content.advanced-settings-content > .advanced-settings-body,
+#advanced-settings-modal .modal-content.advanced-settings-content > .modal-footer {
+  position: relative;
+  z-index: 1;
+}
+
+/* Top Floating Row: Title Pill + Close Circle */
+#advanced-settings-modal .modal-header {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
   padding: 0 !important;
   display: flex;
-  overflow: hidden !important;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+/* Layer 2: Title Pill (strong 42px double-blur over Layer 1) */
+#advanced-settings-modal .modal-header h2 {
+  margin: 0;
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.96rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  background: rgba(22, 24, 31, 0.46);
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  user-select: none;
+}
+
+/* Layer 2: Close Circle (strong 42px double-blur over Layer 1) */
+#advanced-settings-modal .btn-close-advanced {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(22, 24, 31, 0.46);
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  color: var(--text-secondary);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 0.2s ease,
+              border-color 0.2s ease,
+              color 0.2s ease;
+}
+
+#advanced-settings-modal .btn-close-advanced:hover {
+  background: rgba(38, 41, 52, 0.62);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: var(--text-primary);
+  transform: translateY(-1px) scale(1.04);
+}
+
+#advanced-settings-modal .btn-close-advanced:active {
+  transform: translateY(0) scale(0.96);
+}
+
+/* Middle Floating Row: Detached Sidebar Card + Detached Workspace Card */
+.advanced-settings-body {
+  padding: 0 !important;
+  background: transparent !important;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: visible !important;
 }
 
 .advanced-layout {
   display: flex;
+  gap: 12px;
   width: 100%;
   height: 100%;
+  min-height: 0;
 }
 
-/* Sidebar Navigation */
+/* Layer 2: Detached Left Navigation Card (strong 42px double-blur over Layer 1) */
 .advanced-nav {
-  width: 240px;
-  background: rgba(0, 0, 0, 0.2);
-  border-right: 1px solid var(--border-subtle);
-  padding: var(--space-4);
+  width: 224px;
+  flex-shrink: 0;
+  align-self: flex-start;
+  max-height: 100%;
+  overflow-y: auto;
+  background: rgba(22, 24, 31, 0.46);
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 20px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 4px;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border: none;
+  padding: 10px 13px;
+  border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  border-radius: var(--radius-md);
+  border-radius: 13px;
   cursor: pointer;
   font-family: var(--font-sans);
   font-size: var(--text-sm);
   font-weight: 500;
-  transition: all var(--transition-fast);
+  transition: background-color 0.18s ease,
+              border-color 0.18s ease,
+              color 0.18s ease,
+              box-shadow 0.18s ease;
   text-align: left;
 }
 
 .nav-item:hover {
-  background: var(--bg-hover);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--text-primary);
 }
 
 .nav-item.active {
-  background: var(--bg-tertiary);
-  color: var(--accent-primary);
-  box-shadow: var(--shadow-sm);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.15);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22),
+              inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .nav-item svg {
   width: 18px;
   height: 18px;
-  opacity: 0.8;
+  opacity: 0.78;
+  flex-shrink: 0;
 }
 
-/* Main Content Area */
+.nav-item.active svg {
+  opacity: 1;
+}
+
+/* Layer 2: Detached Main Content Workspace Card (strong 42px double-blur over Layer 1) */
 .advanced-main {
   flex: 1;
-  padding: var(--space-8);
+  min-width: 0;
+  padding: 24px 26px;
   overflow-y: auto;
-  background: linear-gradient(135deg, transparent 0%, rgba(255, 255, 255, 0.02) 100%);
+  scrollbar-gutter: stable;
+  border-radius: 20px;
+  background: rgba(22, 24, 31, 0.46);
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Bottom Floating Row: Import aligned with main card left edge + Save Changes pill */
+#advanced-settings-modal .modal-footer {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 0 0 236px !important;
+  display: flex !important;
+  justify-content: space-between;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+#advanced-settings-modal #btn-import-advanced-json {
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-primary);
+  background: rgba(22, 24, 31, 0.48);
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 0.2s ease,
+              border-color 0.2s ease;
+}
+
+#advanced-settings-modal #btn-import-advanced-json:hover {
+  background: rgba(40, 43, 54, 0.75);
+  border-color: rgba(255, 255, 255, 0.22);
+  transform: translateY(-1px);
+}
+
+#advanced-settings-modal #btn-import-advanced-json:active {
+  transform: translateY(0) scale(0.97);
+}
+
+#advanced-settings-modal #btn-save-advanced {
+  height: 40px;
+  padding: 0 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: #14151a;
+  background: rgba(240, 242, 247, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.3);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 0.2s ease,
+              box-shadow 0.2s ease;
+}
+
+#advanced-settings-modal #btn-save-advanced:hover {
+  background: #ffffff;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.36);
+  transform: translateY(-1px);
+}
+
+#advanced-settings-modal #btn-save-advanced:active {
+  transform: translateY(0) scale(0.97);
 }
 
 .tab-content {
@@ -134,22 +385,23 @@
   align-items: center;
   justify-content: space-between;
   padding: var(--space-3) var(--space-4);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
   cursor: pointer;
   transition: all var(--transition-fast);
   group: hover;
 }
 
 .preset-item:hover {
-  border-color: var(--border-light);
-  transform: translateX(4px);
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.14);
+  transform: translateX(3px);
 }
 
 .preset-item.active {
-  background: var(--bg-active);
-  border-color: var(--accent-primary);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.22);
 }
 
 .preset-item-name {
@@ -188,10 +440,10 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  background: rgba(0, 0, 0, 0.1);
+  background: rgba(10, 11, 16, 0.28);
   padding: var(--space-6);
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .form-hint {
@@ -229,10 +481,12 @@
   }
   .advanced-nav {
     width: 100%;
+    align-self: stretch;
     flex-direction: row;
     overflow-x: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
+  }
+  #advanced-settings-modal .modal-footer {
+    padding-left: 0 !important;
   }
   #tab-system-prompt {
     flex-direction: column;
@@ -456,9 +710,9 @@
 }
 
 .sampler-card {
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
+  background: rgba(12, 13, 18, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
   padding: 14px 16px;
   display: flex;
   flex-direction: column;

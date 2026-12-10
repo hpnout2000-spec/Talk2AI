@@ -82,6 +82,8 @@ class WindowManager {
     // 2. Ищем ВСЕ элементы нижнего уровня динамически
     // Берем левый сайдбар, главный контент и любой видимый правый сайдбар
     const baseElements = document.querySelectorAll('.sidebar, .main-content, .right-sidebar:not(.hidden)');
+    const topActiveModal = effectiveStackSize > 0 ? this.stack[effectiveStackSize - 1] : null;
+    document.body.classList.toggle('modal-no-bg-blur', topActiveModal?.id === 'advanced-settings-modal');
     
     const baseDepth = effectiveStackSize;
     baseElements.forEach(el => {
