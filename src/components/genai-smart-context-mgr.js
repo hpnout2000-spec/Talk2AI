@@ -515,7 +515,7 @@ export async function updateSessionSummaryIfNeeded(session, force = false) {
   // Skip if user explicitly removed this chat from Smart Context (unless forced)
   if (session.smart_context_disabled && !force) return;
 
-  const messages = (session.messages || []).filter(m => m.role !== 'system');
+  const messages = (session.messages || []).filter(m => m.role !== 'system' && !m.isBtw);
   if (messages.length === 0) {
     if (session.summary) {
       session.summary = '';

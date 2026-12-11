@@ -154,7 +154,7 @@ export const chatStore = {
     currentSession = session;
   },
 
-  addMessage(role, content, thinking = null, session = null) {
+  addMessage(role, content, thinking = null, session = null, extra = null) {
     const targetSession = session || currentSession;
     if (!targetSession) return null;
     const message = {
@@ -163,6 +163,7 @@ export const chatStore = {
       content,
       thinking,
       timestamp: new Date().toISOString(),
+      ...(extra && typeof extra === 'object' ? extra : {}),
     };
     targetSession.messages.push(message);
     targetSession.updated_at = new Date().toISOString();
@@ -174,7 +175,7 @@ export const chatStore = {
     if (!targetSession) return;
     const msgs = targetSession.messages;
     for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].role === 'assistant') {
+      if (msgs[i].role === 'assistant' && !msgs[i].isBtw) {
         msgs[i].content = content;
         if (thinking !== null) msgs[i].thinking = thinking;
         if (thinkingTime !== null) msgs[i].thinking_time = thinkingTime;

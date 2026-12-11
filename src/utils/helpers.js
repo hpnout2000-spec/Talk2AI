@@ -221,8 +221,8 @@ export function renderMarkdown(text) {
   html = html.replace(/^## (.+)$/gm, '<h2>$1</h2>');
   html = html.replace(/^# (.+)$/gm, '<h1>$1</h1>');
 
-  // Horizontal rules (***)
-  html = html.replace(/^\s*(?:\*\s*){3,}$/gm, '<hr>');
+  // Horizontal rules (***, ---, ___)
+  html = html.replace(/^[ \t]*(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})\r?$/gm, '<hr>');
 
   // Blockquotes (> ...)
   html = html.replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>');

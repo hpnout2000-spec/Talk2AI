@@ -36,7 +36,7 @@ Fill background:
 {"tool":"fill_background","imageId":"img_001","color":"#1a1a2e"}
 
 Send message to user (shown briefly while working, auto-removed when done):
-{"tool":"show_msg_to_user","message":"Сгенерировал персонажей! Теперь приступаю к созданию фона..."}
+{"tool":"show_msg_to_user","message":"Generated the characters! Now creating the background..."}
 
 Show final result to user (ends the session):
 {"tool":"show_img","imageId":"img_007"}

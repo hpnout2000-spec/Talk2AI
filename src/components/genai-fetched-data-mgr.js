@@ -5,6 +5,17 @@
 import { getGenaiHistory, saveHistory, renderMessages, getCurrentGenaiSession } from './genai-panel.js';
 import { showToast, showConfirm, openWindow, closeWindow } from '../main.js';
 import { escapeHtml } from '../utils/helpers.js';
+import { normalizeToolCall } from '../services/genai-tools/index.js';
+
+function classifyFetchedTool(action) {
+  const norm = normalizeToolCall(action);
+  if (!norm) return null;
+  if (norm.tool === 'web' && norm.action === 'search') return 'web_search';
+  if (norm.tool === 'web' && norm.action === 'fetch') return 'web_fetch';
+  if (norm.tool === 'chat' && (norm.action === 'read' || norm.action === '_legacy_history')) return 'chat_history';
+  if (norm.tool === 'group' && norm.action === 'read') return 'group_history';
+  return null;
+}
 
 export function initGenAIFetchedDataMgr() {
   const btnOpen = document.getElementById('btn-genai-fetched-data');
@@ -87,19 +98,19 @@ function getFetchedDataList() {
     if (msg.role === 'assistant' && Array.isArray(msg.tools)) {
       msg.tools.forEach((tool, toolIdx) => {
         const action = tool.action || {};
-        const name = action.genai_action;
-        if (tool.state === 'done' && (name === 'web_search' || name === 'web_fetch' || name === 'gethistory' || name === 'get_chat_history' || name === 'get_group_chat_history')) {
+        const kind = classifyFetchedTool(action);
+        if (tool.state === 'done' && kind) {
           let size = 0;
           let label = '';
           let isCleared = false;
           let extraInfo = '';
           
-          if (name === 'web_search') {
+          if (kind === 'web_search') {
             const resultsStr = typeof tool.result?.results === 'string' ? tool.result.results : JSON.stringify(tool.result?.results || '');
             size = resultsStr.length;
             label = `Web Search: "${action.query || 'unknown'}"`;
             isCleared = resultsStr === "Cleared by user." || resultsStr.includes("Cleared by user");
-          } else if (name === 'web_fetch') {
+          } else if (kind === 'web_fetch') {
             const contentStr = typeof tool.result?.content === 'string' ? tool.result.content : JSON.stringify(tool.result?.content || '');
             size = contentStr.length;
             label = `Web Fetch: "${action.url || 'unknown'}"`;
@@ -111,7 +122,7 @@ function getFetchedDataList() {
                               : (isMessages ? JSON.stringify(tool.result.messages) : '');
             
             size = historyStr.length;
-            label = name === 'gethistory' ? 'Chat History (Context)' : 'Chat History (Specific)';
+            label = kind === 'group_history' ? 'Group Chat History' : (action.full || action._legacy_name === 'gethistory' ? 'Chat History (Context)' : 'Chat History');
             isCleared = historyStr.includes("user deleted the context");
             
             const tokensApprox = Math.round(size / 3);
@@ -122,7 +133,7 @@ function getFetchedDataList() {
           list.push({
             msgIdx,
             toolIdx,
-            name,
+            name: kind,
             label,
             size,
             isCleared,
@@ -210,7 +221,7 @@ export function renderFetchedData() {
       }
     }
 
-    const iconStr = (entry.name === 'gethistory' || entry.name === 'get_chat_history' || entry.name === 'get_group_chat_history') ? '💬' : '🌐';
+    const iconStr = (entry.name === 'chat_history' || entry.name === 'group_history') ? '💬' : '🌐';
 
     return `
       <div class="memory-entry" style="align-items: center; justify-content: space-between;">
@@ -329,12 +340,12 @@ function clearFetchedData(msgIdx, toolIdx) {
   if (msg && Array.isArray(msg.tools)) {
     const tool = msg.tools[toolIdx];
     if (tool && tool.result) {
-      const actionName = tool.action.genai_action;
-      if (actionName === 'web_search') {
+      const kind = classifyFetchedTool(tool.action);
+      if (kind === 'web_search') {
         tool.result.results = "Cleared by user.";
-      } else if (actionName === 'web_fetch') {
+      } else if (kind === 'web_fetch') {
         tool.result.content = "Cleared by user.";
-      } else if (actionName === 'gethistory' || actionName === 'get_chat_history' || actionName === 'get_group_chat_history') {
+      } else if (kind === 'chat_history' || kind === 'group_history') {
         if (tool.result.history !== undefined) {
           tool.result.history = "[user deleted the context for token saving purposes.]";
           delete tool.result.summary;
@@ -372,15 +383,15 @@ async function clearAllFetchedData() {
     history.forEach(msg => {
       if (msg.role === 'assistant' && Array.isArray(msg.tools)) {
         msg.tools.forEach(tool => {
-          const name = tool.action?.genai_action;
-          if (tool.state === 'done' && (name === 'web_search' || name === 'web_fetch' || name === 'gethistory' || name === 'get_chat_history' || name === 'get_group_chat_history') && tool.result) {
-            if (name === 'web_search' && tool.result.results !== "Cleared by user.") {
+          const kind = classifyFetchedTool(tool.action);
+          if (tool.state === 'done' && kind && tool.result) {
+            if (kind === 'web_search' && tool.result.results !== "Cleared by user.") {
               tool.result.results = "Cleared by user.";
               clearedCount++;
-            } else if (name === 'web_fetch' && tool.result.content !== "Cleared by user.") {
+            } else if (kind === 'web_fetch' && tool.result.content !== "Cleared by user.") {
               tool.result.content = "Cleared by user.";
               clearedCount++;
-            } else if (name === 'gethistory' || name === 'get_chat_history' || name === 'get_group_chat_history') {
+            } else if (kind === 'chat_history' || kind === 'group_history') {
               if (tool.result.history !== undefined && tool.result.history !== "[user deleted the context for token saving purposes.]") {
                 tool.result.history = "[user deleted the context for token saving purposes.]";
                 delete tool.result.summary;

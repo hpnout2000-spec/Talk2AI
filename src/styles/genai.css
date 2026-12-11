@@ -1052,6 +1052,33 @@ body.genai-fullscreen .genai-empty-state {
   color: var(--text-secondary);
 }
 
+.genai-msg.genai-btw-msg.genai-user .genai-msg-bubble {
+  border: 1px dashed rgba(147, 197, 253, 0.35);
+  background: rgba(59, 130, 246, 0.1);
+}
+
+.genai-msg.genai-btw-msg.genai-assistant .genai-msg-bubble {
+  padding: 8px 12px;
+  border-radius: var(--radius-lg, 14px);
+  border: 1px dashed rgba(147, 197, 253, 0.28);
+  background: rgba(59, 130, 246, 0.05);
+}
+
+.genai-btw-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.14);
+  border: 1px solid rgba(147, 197, 253, 0.25);
+  user-select: none;
+  white-space: nowrap;
+}
+
 .genai-msg.generating .genai-msg-footer {
   opacity: 0;
   pointer-events: none;

@@ -36,20 +36,20 @@ const DEFAULT_GUIDE_CONTENT = `VibeChatting Application Guide:
 const DEFAULT_FEATURES_CONTENT = `{
   "name": "GenAI Features",
   "capabilities": [
-    "Personal Memory: Can remember facts about the user across sessions using 'add_memory', 'delete_memory', and 'list_memories' commands.",
-    "Character Customization: Can create or refine character cards step-by-step using 'save_character' or via GenAI Creator panel facts/final texts.",
-    "Interface Controls: Can change app settings (like font size, safe mode, suggestions, AI comments) on request via 'set_setting'.",
-    "Active Roleplay Interventions: Can send messages in individual chats, orchestrate group chats, or take actions in interactive games."
+    "Personal Memory & Smart Context: Recall/save long-term chat summaries and remember personal facts using the 'memory' tool group (recall, save_context, add_fact, delete_fact, list_facts).",
+    "Character & Lorebook Workbench: Search characters by name/description, inspect specific fields, create cards, and surgically edit fields (set/append/replace) via 'character' and 'lorebook' tool groups.",
+    "Interface Controls: Search and update app settings on request via 'app' (get_settings, set_setting, list_skills, read_skill, toggle_skill).",
+    "Active Roleplay Interventions: Read/search chat history, switch or rename chats, send RP messages, manage group chats, or play RPG games via 'chat', 'group', and 'game' tool groups."
   ]
 }`;
 
 const DEFAULT_INTERNET_CONTENT = `{
   "name": "Web Search",
   "capabilities": [
-    "Web Search: Can search the web for real-time information, weather, news, facts, and website details using 'web_search' command.",
-    "Web Page Reader: Can read and fetch the text content of a specific webpage or URL using 'web_fetch' command."
+    "Web Search: Search the web for real-time information, weather, news, facts, and documentation using the 'web' tool group (action: 'search').",
+    "Web Page Reader: Fetch and read the text content of a specific webpage or URL using the 'web' tool group (action: 'fetch')."
   ],
-  "instructions": "Whenever the user asks about current events, facts you don't know, or requests web data, use the following tools on a new line and nothing else: \n1. {\"genai_action\":\"web_search\",\"query\":\"your search query\"}\n2. {\"genai_action\":\"web_fetch\",\"url\":\"https://...\"}"
+  "instructions": "Whenever the user asks about current events, facts you don't know, or requests web data, write a brief 1-5 word status note in the user's language and emit one of these JSON commands on its own line:\n1. {\"tool\":\"web\",\"action\":\"search\",\"query\":\"your search query\"}\n2. {\"tool\":\"web\",\"action\":\"fetch\",\"url\":\"https://...\"}"
 }`;
 
 let userSkillsLocal = [];

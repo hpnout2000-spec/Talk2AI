@@ -104,23 +104,25 @@ export const characterStore = {
   },
 
   async save(characterData) {
-    const isNew = !characterData.id;
+    const existing = characterData.id ? characters.find(c => c.id === characterData.id) : null;
+    const isNew = !existing;
+    const merged = existing ? { ...existing, ...characterData } : characterData;
     const character = {
-      id: characterData.id || generateId(),
-      name: characterData.name || 'Unnamed',
-      avatar: characterData.avatar || '',
-      description: characterData.description || '',
-      personality: characterData.personality || '',
-      image_tags: characterData.image_tags || '',
-      scenario: characterData.scenario || '',
-      system_prompt: characterData.system_prompt || '',
-      post_history_instructions: characterData.post_history_instructions || '',
-      first_message: characterData.first_message || '',
-      alternate_greetings: characterData.alternate_greetings || [],
-      created_at: characterData.created_at || new Date().toISOString(),
-      last_chat_at: characterData.last_chat_at || characterData.created_at || new Date().toISOString(),
-      message_examples: characterData.message_examples || '',
-      creator_notes: characterData.creator_notes || '',
+      id: merged.id || generateId(),
+      name: merged.name || 'Unnamed',
+      avatar: merged.avatar || '',
+      description: merged.description || '',
+      personality: merged.personality || '',
+      image_tags: merged.image_tags || '',
+      scenario: merged.scenario || '',
+      system_prompt: merged.system_prompt || '',
+      post_history_instructions: merged.post_history_instructions || '',
+      first_message: merged.first_message || '',
+      alternate_greetings: Array.isArray(merged.alternate_greetings) ? merged.alternate_greetings : [],
+      created_at: merged.created_at || new Date().toISOString(),
+      last_chat_at: merged.last_chat_at || merged.created_at || new Date().toISOString(),
+      message_examples: merged.message_examples || '',
+      creator_notes: merged.creator_notes || '',
     };
 
     if (isNew) {

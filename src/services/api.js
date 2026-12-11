@@ -586,6 +586,10 @@ export const api = {
           repeat_penalty: repPenalty,
           presence_penalty: presPenalty,
         };
+        if (Array.isArray(options.tools) && options.tools.length > 0) {
+          body.tools = options.tools;
+          body.tool_choice = options.tool_choice || 'auto';
+        }
       }
 
       if (options.model) {
@@ -765,6 +769,26 @@ export const api = {
           let doneUnlisten = null;
           let buffer = '';
           let lastFinishReason = null;
+          const accumulatedToolCalls = [];
+
+          const mergeToolCallDeltas = (deltas) => {
+            if (!Array.isArray(deltas)) return;
+            for (const tc of deltas) {
+              const idx = typeof tc.index === 'number' ? tc.index : accumulatedToolCalls.length;
+              if (!accumulatedToolCalls[idx]) {
+                accumulatedToolCalls[idx] = {
+                  id: tc.id || `call_${Date.now()}_${idx}`,
+                  type: tc.type || 'function',
+                  function: { name: '', arguments: '' }
+                };
+              }
+              const slot = accumulatedToolCalls[idx];
+              if (tc.id) slot.id = tc.id;
+              if (tc.function?.name) slot.function.name += tc.function.name;
+              if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
+            }
+            if (options.onToolCallDelta) options.onToolCallDelta(accumulatedToolCalls.filter(Boolean));
+          };
 
           if (window.__TAURI__ && window.__TAURI__.event) {
             unlisten = await window.__TAURI__.event.listen(`relay-chunk-${eventId}`, (event) => {
@@ -792,6 +816,10 @@ export const api = {
                   if (choice?.finish_reason) {
                     lastFinishReason = choice.finish_reason;
                   }
+                  const tcDeltas = choice?.delta?.tool_calls || choice?.message?.tool_calls;
+                  if (tcDeltas) {
+                    mergeToolCallDeltas(tcDeltas);
+                  }
                   const textChunk = choice?.text !== undefined ? choice.text : (choice?.delta?.content !== undefined ? choice.delta.content : null);
                   const reasoningChunk = choice?.delta?.reasoning_content || choice?.reasoning_content;
 
@@ -812,7 +840,8 @@ export const api = {
             doneUnlisten = await window.__TAURI__.event.listen(`relay-done-${eventId}`, () => {
               if (unlisten) unlisten();
               if (doneUnlisten) doneUnlisten();
-              onDone({ finish_reason: lastFinishReason });
+              const finalToolCalls = accumulatedToolCalls.filter(Boolean);
+              onDone({ finish_reason: lastFinishReason, tool_calls: finalToolCalls.length > 0 ? finalToolCalls : undefined });
             });
           }
 
@@ -852,34 +881,54 @@ export const api = {
 
         if (!resp.ok) {
           const errText = await resp.text();
-          const contextMatch = errText.match(/maximum context length is (\d+) tokens;\s*prompt \((\d+) tokens\)/i);
-          if (contextMatch && body.max_tokens) {
-            const serverMaxContext = parseInt(contextMatch[1], 10);
-            const serverPromptTokens = parseInt(contextMatch[2], 10);
-            const safeMaxTokens = Math.max(128, serverMaxContext - serverPromptTokens - 32);
-            if (safeMaxTokens < body.max_tokens) {
-              console.warn(`[API] Retrying with clamped max_tokens (${safeMaxTokens}) due to context limit (${serverMaxContext})`);
-              body.max_tokens = safeMaxTokens;
-              const retryResp = await fetch(effectiveUrl, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(body),
-                signal: combinedController.signal,
-              });
-              if (retryResp.ok) {
-                resp = retryResp;
+          // Graceful fallback if backend doesn't support OpenAI native `tools` parameter
+          if (body.tools && (resp.status === 400 || resp.status === 422 || resp.status === 500) && /tool|jinja|function|unsupported|schema/i.test(errText)) {
+            console.warn('[API] Backend rejected native `tools`, retrying without `tools` payload:', errText.slice(0, 200));
+            delete body.tools;
+            delete body.tool_choice;
+            const retryResp = await fetch(effectiveUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+              signal: combinedController.signal,
+            });
+            if (retryResp.ok) {
+              resp = retryResp;
+            } else {
+              const retryErrText = await retryResp.text();
+              onError(new Error(`API error ${retryResp.status}: ${retryErrText}`));
+              return;
+            }
+          } else {
+            const contextMatch = errText.match(/maximum context length is (\d+) tokens;\s*prompt \((\d+) tokens\)/i);
+            if (contextMatch && body.max_tokens) {
+              const serverMaxContext = parseInt(contextMatch[1], 10);
+              const serverPromptTokens = parseInt(contextMatch[2], 10);
+              const safeMaxTokens = Math.max(128, serverMaxContext - serverPromptTokens - 32);
+              if (safeMaxTokens < body.max_tokens) {
+                console.warn(`[API] Retrying with clamped max_tokens (${safeMaxTokens}) due to context limit (${serverMaxContext})`);
+                body.max_tokens = safeMaxTokens;
+                const retryResp = await fetch(effectiveUrl, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(body),
+                  signal: combinedController.signal,
+                });
+                if (retryResp.ok) {
+                  resp = retryResp;
+                } else {
+                  const retryErrText = await retryResp.text();
+                  onError(new Error(`API error ${retryResp.status}: ${retryErrText}`));
+                  return;
+                }
               } else {
-                const retryErrText = await retryResp.text();
-                onError(new Error(`API error ${retryResp.status}: ${retryErrText}`));
+                onError(new Error(`API error ${resp.status}: ${errText}`));
                 return;
               }
             } else {
               onError(new Error(`API error ${resp.status}: ${errText}`));
               return;
             }
-          } else {
-            onError(new Error(`API error ${resp.status}: ${errText}`));
-            return;
           }
         }
 
@@ -887,6 +936,26 @@ export const api = {
         const decoder = new TextDecoder();
         let buffer = '';
         let lastFinishReason = null;
+        const accumulatedToolCalls = [];
+
+        const mergeToolCallDeltas = (deltas) => {
+          if (!Array.isArray(deltas)) return;
+          for (const tc of deltas) {
+            const idx = typeof tc.index === 'number' ? tc.index : accumulatedToolCalls.length;
+            if (!accumulatedToolCalls[idx]) {
+              accumulatedToolCalls[idx] = {
+                id: tc.id || `call_${Date.now()}_${idx}`,
+                type: tc.type || 'function',
+                function: { name: '', arguments: '' }
+              };
+            }
+            const slot = accumulatedToolCalls[idx];
+            if (tc.id) slot.id = tc.id;
+            if (tc.function?.name) slot.function.name += tc.function.name;
+            if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
+          }
+          if (options.onToolCallDelta) options.onToolCallDelta(accumulatedToolCalls.filter(Boolean));
+        };
 
         while (true) {
           const { done, value } = await reader.read();
@@ -902,7 +971,8 @@ export const api = {
 
             const data = trimmed.slice(6);
             if (data === '[DONE]') {
-              onDone({ finish_reason: lastFinishReason });
+              const finalToolCalls = accumulatedToolCalls.filter(Boolean);
+              onDone({ finish_reason: lastFinishReason, tool_calls: finalToolCalls.length > 0 ? finalToolCalls : undefined });
               return;
             }
 
@@ -915,6 +985,10 @@ export const api = {
               const choice = parsed.choices?.[0];
               if (choice?.finish_reason) {
                 lastFinishReason = choice.finish_reason;
+              }
+              const tcDeltas = choice?.delta?.tool_calls || choice?.message?.tool_calls;
+              if (tcDeltas) {
+                mergeToolCallDeltas(tcDeltas);
               }
               const textChunk = choice?.text !== undefined ? choice.text : (choice?.delta?.content !== undefined ? choice.delta.content : null);
               const reasoningChunk = choice?.delta?.reasoning_content || choice?.reasoning_content;
@@ -931,7 +1005,8 @@ export const api = {
           }
         }
 
-        onDone({ finish_reason: lastFinishReason });
+        const finalToolCalls = accumulatedToolCalls.filter(Boolean);
+        onDone({ finish_reason: lastFinishReason, tool_calls: finalToolCalls.length > 0 ? finalToolCalls : undefined });
       } catch (err) {
         if (err.name === 'AbortError' || combinedController.signal.aborted) {
           const abortErr = new Error('Aborted');

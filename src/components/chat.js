@@ -35,7 +35,8 @@ import { initLorebookButtons, renderLorebookEditorList } from './lorebook-ui.js'
 import { openSettingsView } from './settings-panel.js';
 import { parseMessageExamples } from '../utils/message-examples-parser.js';
 import { replaceCharUserMacros } from '../utils/text-completion-formatter.js';
-import { parseJailbreakCommand, resolveJailbreakPrefill, getJailbreakSlashCommands, getJailbreakSettings } from '../utils/jailbreak.js';
+import { resolveJailbreakPrefill } from '../utils/jailbreak.js';
+import { getChatSlashCommands, parseChatSlashCommands } from '../utils/slash-commands.js';
 import { attachSlashCommandMenu } from '../utils/slash-command-menu.js';
 // Lazy notify GenAI panel when a response arrives (avoids circular import)
 function notifyGenAI(response, characterName) {
@@ -337,18 +338,20 @@ let currentIndicatorCalcId = 0; // Tracks active token calculation sequence ID t
 function getHistorySignature(session) {
   if (!session || !session.messages) return '';
 
+  const promptMessages = session.messages.filter(m => !m.isBtw);
+
   // History starts after the last summary chunk (or from msg index 3 if no chunks)
   const KEEP_FIRST = 3;
   const chunks = session.summaryChunks;
-  let messagesToCount = session.messages;
+  let messagesToCount = promptMessages;
   if (chunks && chunks.length > 0) {
     const lastChunk = chunks[chunks.length - 1];
-    const idx = session.messages.findIndex(m => m.id === lastChunk.endMsgId);
+    const idx = promptMessages.findIndex(m => m.id === lastChunk.endMsgId);
     if (idx !== -1) {
-      messagesToCount = session.messages.slice(idx + 1);
+      messagesToCount = promptMessages.slice(idx + 1);
     }
   } else {
-    messagesToCount = session.messages.slice(KEEP_FIRST);
+    messagesToCount = promptMessages.slice(KEEP_FIRST);
   }
 
   return messagesToCount
@@ -532,7 +535,7 @@ export function initChat() {
   });
   messageInput = document.getElementById('message-input');
   attachSlashCommandMenu(messageInput, () => (
-    getJailbreakSlashCommands(getJailbreakSettings(settingsStore.get(), false).always)
+    getChatSlashCommands(settingsStore.get(), false)
   ));
   btnSend = document.getElementById('btn-send');
   btnStop = document.getElementById('btn-stop');
@@ -773,20 +776,21 @@ export function initChat() {
     // Last 6 messages are always kept verbatim — never summarized
     const KEEP_LAST = 6;
 
+    const promptMessages = (session.messages || []).filter(m => !m.isBtw);
     const chunks = session.summaryChunks || [];
     const lastChunk = chunks[chunks.length - 1];
 
     // Start of next chunk: right after the last summarized message, or from msg index 3
     let startIndex;
     if (lastChunk) {
-      const idx = session.messages.findIndex(m => m.id === lastChunk.endMsgId);
+      const idx = promptMessages.findIndex(m => m.id === lastChunk.endMsgId);
       startIndex = idx !== -1 ? idx + 1 : KEEP_FIRST;
     } else {
       startIndex = KEEP_FIRST;
     }
 
     // End of available window: exclude last 6 messages
-    const maxEnd = session.messages.length - KEEP_LAST;
+    const maxEnd = promptMessages.length - KEEP_LAST;
 
     if (startIndex >= maxEnd) {
       if (!silent) showToast('Not enough new messages to summarize (last 6 are always kept).', 'info');
@@ -795,7 +799,7 @@ export function initChat() {
 
     // Take up to chunkSize messages
     const endIndex = Math.min(startIndex + chunkSize, maxEnd);
-    const newMessages = session.messages.slice(startIndex, endIndex);
+    const newMessages = promptMessages.slice(startIndex, endIndex);
 
     if (newMessages.length === 0) {
       if (!silent) showToast('No messages available for a new summary chunk.', 'info');
@@ -810,8 +814,8 @@ export function initChat() {
     const newChunk = {
       id: Date.now().toString() + '_' + Math.random().toString(36).substring(2, 6),
       text: stripThinkingTags(summaryText).trim(),
-      startMsgId: session.messages[startIndex].id,
-      endMsgId: session.messages[endIndex - 1].id
+      startMsgId: promptMessages[startIndex].id,
+      endMsgId: promptMessages[endIndex - 1].id
     };
 
     if (!session.summaryChunks) session.summaryChunks = [];
@@ -1251,7 +1255,6 @@ export function initChat() {
         const el = document.createElement('div');
         // Wrap in a div that looks identical to thinking-effort-wrapper
         el.className = 'thinking-effort-wrapper'; 
-        el.style.marginLeft = '4px';
         el.title = `Lorebook ON: ${book.name}`;
         el.innerHTML = `
           <button class="btn-thinking-effort" style="cursor: default; padding-right: 12px; display: flex; align-items: center; gap: 6px;">
@@ -1528,8 +1531,10 @@ export function initChat() {
     const inner = document.getElementById('chat-pod-features-inner');
     if (!pod || !inner) return;
 
-    // Measure the exact unconstrained width of inner items
-    const measuredWidth = inner.scrollWidth + 12;
+    // Measure the exact unconstrained width of inner items + pod horizontal padding
+    const style = getComputedStyle(pod);
+    const horizontalPadding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const measuredWidth = Math.ceil(inner.scrollWidth + horizontalPadding);
     pod.style.setProperty('--features-pod-width', `${measuredWidth}px`);
   }
   window.updateFeaturesPodWidth = updateFeaturesPodWidth;
@@ -2301,9 +2306,10 @@ async function performStreamingTranslation(contentEl, textToTranslate, targetLan
 // ─── Send Message ───────────────────────────────────────────────────
 
 async function sendMessage() {
-  const parsedInput = parseJailbreakCommand(messageInput.value.trim());
+  const parsedInput = parseChatSlashCommands(messageInput.value.trim());
   const content = parsedInput.text.trim();
-  const jailbreakOverride = parsedInput.override;
+  const isBtw = parsedInput.isBtw;
+  const jailbreakOverride = parsedInput.jailbreakOverride;
 
   if (appState.isGenerating) {
     if (!appState.abortController) {
@@ -2335,16 +2341,16 @@ async function sendMessage() {
 
   let session = appState.currentChat;
 
-  if (jailbreakOverride !== null && !content) {
-    showToast('Type a message after the slash command', 'info');
+  if (parsedInput.hasCommand && !content) {
+    showToast(isBtw ? 'Type a question after /btw' : 'Type a message after the slash command', 'info');
     return;
   }
 
   if (!content) {
     // If input is empty, check if we should regenerate (last message is user)
     if (session && session.messages.length > 0) {
-      const lastMsg = session.messages[session.messages.length - 1];
-      if (lastMsg.role === 'user') {
+      const lastMsg = [...session.messages].reverse().find(m => !m.isBtw);
+      if (lastMsg && lastMsg.role === 'user') {
         triggerAssistantGeneration();
         return;
       }
@@ -2357,10 +2363,15 @@ async function sendMessage() {
     session = appState.currentChat;
   }
 
+  const btwTurnId = isBtw ? `btw_${Date.now()}_${Math.random().toString(36).slice(2, 7)}` : null;
+  const btwMeta = isBtw ? { isBtw: true, btw_turn_id: btwTurnId } : null;
+
   // Add user message
-  const userMsg = chatStore.addMessage('user', content, null, session);
-  characterStore.updateLastChat(character.id);
-  window.dispatchEvent(new CustomEvent('character-list-updated'));
+  const userMsg = chatStore.addMessage('user', content, null, session, btwMeta);
+  if (!isBtw) {
+    characterStore.updateLastChat(character.id);
+    window.dispatchEvent(new CustomEvent('character-list-updated'));
+  }
   const userMsgElement = appendMessage(userMsg, false, character);
   const userContentEl = userMsgElement.querySelector('.message-text');
 
@@ -2388,13 +2399,18 @@ async function sendMessage() {
   setChatActionState('stop');
 
   // Build messages array for API (will use translated_content for user messages if available)
-  const apiMessages = await buildApiMessages(character, session, { jailbreakOverride });
+  const apiMessages = await buildApiMessages(character, session, {
+    jailbreakOverride,
+    activeBtwTurnId: btwTurnId
+  });
 
   // Update UI context indicator instantly using the now-warmed cache
-  updateContextIndicator(true);
+  if (!isBtw) {
+    updateContextIndicator(true);
+  }
 
   // Add placeholder assistant message
-  const assistantMsg = chatStore.addMessage('assistant', '', null, session);
+  const assistantMsg = chatStore.addMessage('assistant', '', null, session, btwMeta);
   const msgElement = appendMessage(assistantMsg, true, character);
   const contentEl = msgElement.querySelector('.message-text');
   const bubbleEl = msgElement.querySelector('.message-content');
@@ -2727,13 +2743,24 @@ async function sendMessage() {
               translatedContent = await performStreamingTranslation(contentEl, originalContent, settings.target_language);
             }
 
-            chatStore.updateLastAssistantMessage(originalContent, parsedThinking, session, translatedContent, thinkingTime, finishReason);
-            await chatStore.saveSession(session);
-            updateContextIndicator();
+            if (isBtw) {
+              chatStore.updateMessage(assistantMsg.id, {
+                content: originalContent,
+                ...(parsedThinking !== null ? { thinking: parsedThinking } : {}),
+                ...(thinkingTime !== null ? { thinking_time: thinkingTime } : {}),
+                ...(translatedContent !== null ? { translated_content: translatedContent, show_original: false } : {}),
+                ...(finishReason !== null ? { finish_reason: finishReason } : {})
+              }, session);
+              await chatStore.saveSession(session);
+            } else {
+              chatStore.updateLastAssistantMessage(originalContent, parsedThinking, session, translatedContent, thinkingTime, finishReason);
+              await chatStore.saveSession(session);
+              updateContextIndicator();
+            }
 
-            if (finishReason === 'length') {
+            if (!isBtw && finishReason === 'length') {
               showLengthLimitNotice(assistantMsg, msgElement);
-            } else if (originalContent) {
+            } else if (!isBtw && originalContent) {
               // Strict sequential execution IIFE to respect single-concurrency LLM limits
               (async () => {
                 try {
@@ -2776,7 +2803,7 @@ async function sendMessage() {
                   // 6. Auto-naming
                   const freshSettings = settingsStore.get();
                   if (freshSettings.auto_naming_enabled) {
-                    const chatMessages = session.messages.filter(m => m.role !== 'system');
+                    const chatMessages = session.messages.filter(m => m.role !== 'system' && !m.isBtw);
                     const msgCount = chatMessages.length;
                     const lastCount = session.last_auto_named_count || (session.custom_title ? 3 : 0);
 
@@ -3005,9 +3032,13 @@ export function calculateSummaryNeeds(session, maxContext, fullContextTokens, un
 
 // ─── Compute Context And Trim History (Sliding Window) ──────────────
 
-async function computeContextAndTrimHistory(character, session, signal = null) {
+async function computeContextAndTrimHistory(character, session, signal = null, options = {}) {
   const settings = settingsStore.get();
   const { isCustomPersona, activePersona, userName } = resolveChatPersona(session);
+  const activeBtwTurnId = options?.activeBtwTurnId || null;
+  const promptMessages = (session.messages || []).filter(
+    m => !m.isBtw || (activeBtwTurnId && m.btw_turn_id === activeBtwTurnId)
+  );
 
   // 1. Get max context length and subtract response generation tokens
   const rawMaxContext = await api.getMaxContextLength();
@@ -3174,7 +3205,7 @@ async function computeContextAndTrimHistory(character, session, signal = null) {
   const summaryTokensObj = { value: summaryTokens, precise: summaryTokensPrecise };
 
   // Count tokens for pinned first 3 messages
-  const pinnedMessages = session.messages.slice(0, KEEP_FIRST).filter(
+  const pinnedMessages = promptMessages.slice(0, KEEP_FIRST).filter(
     m => m.role !== 'system' && (m.role !== 'assistant' || m.content)
   );
   let pinnedTokens = 0;
@@ -3218,14 +3249,14 @@ async function computeContextAndTrimHistory(character, session, signal = null) {
   let historyStartIdx = KEEP_FIRST;
   if (summaryChunks.length > 0) {
     const lastChunk = summaryChunks[summaryChunks.length - 1];
-    const idx = session.messages.findIndex(m => m.id === lastChunk.endMsgId);
+    const idx = promptMessages.findIndex(m => m.id === lastChunk.endMsgId);
     if (idx !== -1) {
       historyStartIdx = idx + 1;
     }
   }
 
   // Filter messages for sliding window (messages after summaries, excluding pinned first 3)
-  const messagesToCount = session.messages.slice(historyStartIdx);
+  const messagesToCount = promptMessages.slice(historyStartIdx);
 
   const messagesMeta = [];
   for (const msg of messagesToCount) {
@@ -3436,7 +3467,7 @@ function buildCharacterAssistantPrefill(settings, jailbreakOverride = null) {
 async function buildApiMessages(character, session, options = {}) {
   if (!character || !session) return [];
 
-  const result = await computeContextAndTrimHistory(character, session);
+  const result = await computeContextAndTrimHistory(character, session, null, options);
   const settings = settingsStore.get();
   const { isCustomPersona, activePersona, userName } = resolveChatPersona(session);
 
@@ -3729,7 +3760,7 @@ Before answering, you must use your internal monologue channel.
   if (options.isContinuation) {
     const lastMsg = messages[messages.length - 1];
     if (!lastMsg || lastMsg.role !== 'assistant') {
-      const targetMsg = options.targetAssistantMsg || session.messages.slice().reverse().find(m => m.role === 'assistant');
+      const targetMsg = options.targetAssistantMsg || session.messages.slice().reverse().find(m => m.role === 'assistant' && !m.isBtw);
       if (targetMsg) {
         const assistantMsg = {
           role: 'assistant',
@@ -3823,8 +3854,9 @@ function appendMessage(msg, isStreaming = false, character = null) {
   const empty = messagesContainer.querySelector('.empty-state');
   if (empty) empty.remove();
 
+  const isBtw = !!msg.isBtw;
   const el = document.createElement('div');
-  el.className = `message ${msg.role} message-enter`;
+  el.className = `message ${msg.role} message-enter${isBtw ? ' btw-message' : ''}`;
   el.dataset.messageId = msg.id;
 
   const isUser = msg.role === 'user';
@@ -3868,7 +3900,8 @@ function appendMessage(msg, isStreaming = false, character = null) {
   contentHtml += formatted;
 
   // Swipe Greetings UI for the first message
-  const isFirstMessage = appState.currentChat?.messages?.[0]?.id === msg.id;
+  const firstNonBtw = appState.currentChat?.messages?.find(m => !m.isBtw);
+  const isFirstMessage = !isBtw && firstNonBtw?.id === msg.id;
   const greetings = char?.alternate_greetings || [];
   const hasAltGreetings = greetings.length > 0;
   const currentIdx = appState.currentChat?.selected_greeting_index || 0;
@@ -3886,6 +3919,10 @@ function appendMessage(msg, isStreaming = false, character = null) {
     </div>
   ` : '';
 
+  const btwBadgeHtml = isBtw
+    ? `<span class="btw-badge" title="One-off question — not added to chat prompt history">BTW · not in prompt</span>`
+    : '';
+
   el.innerHTML = `
     <div class="message-avatar">${avatarHtml}</div>
     <div class="message-body">
@@ -3894,8 +3931,10 @@ function appendMessage(msg, isStreaming = false, character = null) {
       </div>
       ${swipeHtml}
       <div class="message-meta">
+        ${btwBadgeHtml}
         <span class="message-time" data-timestamp="${msg.timestamp || ''}" data-custom-tooltip="${formatExactTime(msg.timestamp)}">${formatTime(msg.timestamp)}</span>
         <div class="message-actions">
+          ${isBtw ? '' : `
           <button class="btn-regenerate hidden" title="Regenerate">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M1 4v6h6M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
@@ -3914,6 +3953,7 @@ function appendMessage(msg, isStreaming = false, character = null) {
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
             </svg>
           </button>
+          `}
           <button class="btn-translate-msg" title="Translate">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
@@ -3926,6 +3966,7 @@ function appendMessage(msg, isStreaming = false, character = null) {
               <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
             </svg>
           </button>
+          ${isBtw ? '' : `
           <button class="btn-ai-comment" title="AI Comment">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
@@ -3942,6 +3983,7 @@ function appendMessage(msg, isStreaming = false, character = null) {
               </g>
             </svg>
           </button>
+          `}
           `}
           <button class="btn-delete-msg delete" title="Delete">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -4085,15 +4127,16 @@ function appendMessage(msg, isStreaming = false, character = null) {
   scrollToBottom(true);
 
   // Render length limit notice if stopped by length and is latest
-  if (!isUser && msg.finish_reason === 'length') {
-    const isLastMsg = appState.currentChat?.messages?.[appState.currentChat.messages.length - 1]?.id === msg.id;
+  if (!isBtw && !isUser && msg.finish_reason === 'length') {
+    const promptMsgs = (appState.currentChat?.messages || []).filter(m => !m.isBtw);
+    const isLastMsg = promptMsgs[promptMsgs.length - 1]?.id === msg.id;
     if (isLastMsg) {
       showLengthLimitNotice(msg, el);
     }
   }
 
   // Render continuation options if they exist
-  if (msg.options && msg.options.length > 0 && msg.finish_reason !== 'length') {
+  if (!isBtw && msg.options && msg.options.length > 0 && msg.finish_reason !== 'length') {
     renderContinuationOptions(el, msg.options);
   }
 
@@ -4308,7 +4351,7 @@ window.scrollToBottom = scrollToBottom;
 
 function updateRegenerateVisibility() {
   // Only the last assistant message should have the regenerate button
-  const allMessages = messagesContainer.querySelectorAll('.message');
+  const allMessages = messagesContainer.querySelectorAll('.message:not(.btw-message)');
   allMessages.forEach(m => m.querySelector('.btn-regenerate')?.classList.add('hidden'));
 
   const lastMsg = allMessages[allMessages.length - 1];
@@ -4318,7 +4361,7 @@ function updateRegenerateVisibility() {
 }
 
 export function updateContinueVisibility() {
-  const allMessages = messagesContainer.querySelectorAll('.message');
+  const allMessages = messagesContainer.querySelectorAll('.message:not(.btw-message)');
   allMessages.forEach(m => m.querySelector('.btn-continue-msg')?.classList.add('hidden'));
 
   const lastMsg = allMessages[allMessages.length - 1];
@@ -5161,7 +5204,7 @@ async function triggerAssistantGeneration() {
                   console.warn('Failed to handle image generation:', e);
                 }
 
-                const lastUserMsg = session.messages.slice().reverse().find(m => m.role === 'user');
+                const lastUserMsg = session.messages.slice().reverse().find(m => m.role === 'user' && !m.isBtw);
                 if (lastUserMsg) {
                   try {
                     // 3. Extract and save memory (Low Priority Background)
@@ -5182,7 +5225,7 @@ async function triggerAssistantGeneration() {
                   // 5. Auto-naming
                   const freshSettings = settingsStore.get();
                   if (freshSettings.auto_naming_enabled) {
-                    const chatMessages = session.messages.filter(m => m.role !== 'system');
+                    const chatMessages = session.messages.filter(m => m.role !== 'system' && !m.isBtw);
                     const msgCount = chatMessages.length;
                     const lastCount = session.last_auto_named_count || (session.custom_title ? 3 : 0);
 
@@ -5306,7 +5349,7 @@ export function updateChatHistory() {
 
   // Напрямую обновляем DOM
   list.innerHTML = sessions.map(session => {
-    const firstUserMsg = session.messages.find(m => m.role === 'user');
+    const firstUserMsg = session.messages.find(m => m.role === 'user' && !m.isBtw);
     let title = session.custom_title;
     if (!title) {
       title = firstUserMsg
@@ -5857,7 +5900,7 @@ async function triggerIndicatorUpdate(character, session, lastUserMsg, lastAssis
   ];
 
   // Add last few messages for context
-  const recentMsgs = session.messages.slice(-4);
+  const recentMsgs = session.messages.filter(m => !m.isBtw).slice(-4);
   for (const m of recentMsgs) {
     context.push({ role: m.role, content: m.translated_content || m.content });
   }
@@ -6347,7 +6390,7 @@ function attachSuggestionButtonListeners(container, buttonsData) {
 
 async function triggerAutomaticImageGeneration(character, session, assistantReply, targetMsg = null) {
   // 1. Find the target message to embed in
-  const lastMsg = targetMsg || session.messages.slice().reverse().find(m => m.role === 'assistant');
+  const lastMsg = targetMsg || session.messages.slice().reverse().find(m => m.role === 'assistant' && !m.isBtw);
   if (!lastMsg) return;
 
   // Start image generation state
@@ -6372,7 +6415,7 @@ async function triggerAutomaticImageGeneration(character, session, assistantRepl
   const userName = resolveChatUserName(session);
 
   const historyLines = session.messages
-    .filter(m => m.role !== 'system' && (m.content || m.original_text))
+    .filter(m => m.role !== 'system' && !m.isBtw && (m.content || m.original_text))
     .map(m => {
       const name = m.role === 'user' ? userName : character.name;
       const text = m.role === 'user' ? (m.translated_content || m.content) : (m.original_text || m.content);
@@ -6866,7 +6909,7 @@ function getContextSignature(character, session, settings) {
   // Use summaryChunks total text length as part of signature
   const chunksText = (session.summaryChunks || []).map(c => c.text).join('');
 
-  const messagesToCount = session.messages || [];
+  const messagesToCount = (session.messages || []).filter(m => !m.isBtw);
   const msgsSig = messagesToCount.map(m => {
     const contentText = m.role === 'user' ? (m.translated_content || m.content) : (m.original_text || m.content);
     return `${m.id}:${contentText ? contentText.length : 0}`;
