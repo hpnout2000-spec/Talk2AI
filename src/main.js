@@ -77,6 +77,59 @@ async function init() {
   await lorebookStore.load();
   const settings = settingsStore.get();
 
+  // Host updates notification banner (Client Mode)
+  const hostSyncBanner = document.getElementById('host-sync-banner');
+  const btnHostSyncNow = document.getElementById('btn-host-sync-banner-now');
+  const btnHostSyncClose = document.getElementById('btn-host-sync-banner-close');
+  let latestAvailableRevision = 0;
+  let dismissedSyncRevision = 0;
+
+  if (hostSyncBanner) {
+    // Ensure hidden state takes priority over inline display:flex
+    const hideHostSyncBanner = () => {
+      hostSyncBanner.classList.add('hidden');
+      hostSyncBanner.style.display = 'none';
+    };
+    const showHostSyncBanner = () => {
+      hostSyncBanner.classList.remove('hidden');
+      hostSyncBanner.style.display = 'flex';
+    };
+    hideHostSyncBanner();
+
+    window.addEventListener('local-sync-host-updates-available', (e) => {
+      const rev = Number(e?.detail?.revision || 0);
+      if (rev && rev <= dismissedSyncRevision) return;
+      latestAvailableRevision = rev;
+      showHostSyncBanner();
+    });
+
+    window.addEventListener('local-sync-up-to-date', () => {
+      dismissedSyncRevision = Math.max(dismissedSyncRevision, latestAvailableRevision);
+      hideHostSyncBanner();
+    });
+
+    btnHostSyncClose?.addEventListener('click', () => {
+      dismissedSyncRevision = latestAvailableRevision;
+      hideHostSyncBanner();
+    });
+
+    btnHostSyncNow?.addEventListener('click', async () => {
+      if (!btnHostSyncNow) return;
+      btnHostSyncNow.disabled = true;
+      const origText = btnHostSyncNow.textContent;
+      btnHostSyncNow.textContent = 'Синхронизация…';
+      const res = await localSyncService.syncFromHost();
+      btnHostSyncNow.disabled = false;
+      btnHostSyncNow.textContent = origText;
+      if (res.ok) {
+        hideHostSyncBanner();
+        showToast('Синхронизация с хостом завершена');
+      } else {
+        showToast(`Ошибка синхронизации: ${res.error}`, 'error');
+      }
+    });
+  }
+
   // Auto-connect and sync local network client if configured
   try {
     const persisted = localSyncService.loadPersisted();

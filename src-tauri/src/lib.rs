@@ -2,7 +2,17 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+static HOST_DATA_REVISION: AtomicU64 = AtomicU64::new(1);
+
+fn bump_host_revision() -> u64 {
+    HOST_DATA_REVISION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn get_host_revision() -> u64 {
+    HOST_DATA_REVISION.load(Ordering::SeqCst)
+}
 
 // Axum / tokio networking
 use axum::{
@@ -587,6 +597,7 @@ fn build_sync_bundle() -> serde_json::Value {
     let active_lorebooks: serde_json::Value = serde_json::from_str(&active_lorebooks_str).unwrap_or(serde_json::Value::Null);
 
     serde_json::json!({
+        "revision": get_host_revision(),
         "settings": settings,
         "characters": characters,
         "chats": chats_map,
@@ -616,7 +627,19 @@ async fn route_ping(
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
     s.client_count.fetch_add(1, Ordering::Relaxed);
-    Json(serde_json::json!({"ok": true, "version": "1"})).into_response()
+    Json(serde_json::json!({"ok": true, "version": "1", "revision": get_host_revision()})).into_response()
+}
+
+async fn route_sync_version(
+    Query(q): Query<KeyQuery>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(s): State<AxumState>,
+) -> Response {
+    if !check_auth(&q, &headers, addr.ip().to_string(), &s) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    Json(serde_json::json!({"ok": true, "revision": get_host_revision()})).into_response()
 }
 
 async fn route_sync_bundle(
@@ -739,9 +762,10 @@ async fn route_push_chat(
     let pretty_str = serde_json::to_string_pretty(chat_data).unwrap_or_else(|_| chat_data.to_string());
     match fs::write(&path, pretty_str) {
         Ok(_) => {
+            let rev = bump_host_revision();
             use tauri::Emitter;
             let _ = s.app_handle.emit("host-data-updated", ());
-            StatusCode::OK.into_response()
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -771,9 +795,10 @@ async fn route_delete_chat(
     if path.exists() {
         let _ = fs::remove_file(&path);
     }
+    let rev = bump_host_revision();
     use tauri::Emitter;
     let _ = s.app_handle.emit("host-data-updated", ());
-    StatusCode::OK.into_response()
+    Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
 }
 
 // Push a character from client to host
@@ -797,9 +822,10 @@ async fn route_push_character(
     let pretty_str = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
     match fs::write(&path, pretty_str) {
         Ok(_) => {
+            let rev = bump_host_revision();
             use tauri::Emitter;
             let _ = s.app_handle.emit("host-data-updated", ());
-            StatusCode::OK.into_response()
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -829,9 +855,10 @@ async fn route_delete_character(
     if chats_dir.exists() { let _ = fs::remove_dir_all(&chats_dir); }
     let mem = get_app_dir().join("memory").join(format!("{}.json", id));
     if mem.exists() { let _ = fs::remove_file(&mem); }
+    let rev = bump_host_revision();
     use tauri::Emitter;
     let _ = s.app_handle.emit("host-data-updated", ());
-    StatusCode::OK.into_response()
+    Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
 }
 
 async fn route_push_genai_history(
@@ -850,9 +877,10 @@ async fn route_push_genai_history(
     }
     match save_genai_history(data.to_string()) {
         Ok(_) => {
+            let rev = get_host_revision();
             use tauri::Emitter;
             let _ = s.app_handle.emit("host-data-updated", ());
-            StatusCode::OK.into_response()
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
@@ -875,9 +903,10 @@ async fn route_push_memory(
     }
     match save_memory(char_id, data.to_string()) {
         Ok(_) => {
+            let rev = get_host_revision();
             use tauri::Emitter;
             let _ = s.app_handle.emit("host-data-updated", ());
-            StatusCode::OK.into_response()
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
@@ -899,9 +928,10 @@ async fn route_push_genai_memories(
     }
     match save_genai_memories(data.to_string()) {
         Ok(_) => {
+            let rev = get_host_revision();
             use tauri::Emitter;
             let _ = s.app_handle.emit("host-data-updated", ());
-            StatusCode::OK.into_response()
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
@@ -927,9 +957,10 @@ async fn route_push_lorebook(
     let pretty_str = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
     match fs::write(&path, pretty_str) {
         Ok(_) => {
+            let rev = bump_host_revision();
             use tauri::Emitter;
             let _ = s.app_handle.emit("host-data-updated", ());
-            StatusCode::OK.into_response()
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
     }
@@ -953,9 +984,10 @@ async fn route_delete_lorebook(
     if path.exists() {
         let _ = fs::remove_file(&path);
     }
+    let rev = bump_host_revision();
     use tauri::Emitter;
     let _ = s.app_handle.emit("host-data-updated", ());
-    StatusCode::OK.into_response()
+    Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
 }
 
 async fn route_push_lorebook_settings(
@@ -974,9 +1006,10 @@ async fn route_push_lorebook_settings(
     }
     match save_lorebook_settings(data.to_string()) {
         Ok(_) => {
+            let rev = get_host_revision();
             use tauri::Emitter;
             let _ = s.app_handle.emit("host-data-updated", ());
-            StatusCode::OK.into_response()
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
@@ -998,9 +1031,10 @@ async fn route_push_active_lorebooks(
     }
     match save_active_lorebooks(data.to_string()) {
         Ok(_) => {
+            let rev = get_host_revision();
             use tauri::Emitter;
             let _ = s.app_handle.emit("host-data-updated", ());
-            StatusCode::OK.into_response()
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
         },
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
@@ -1040,6 +1074,7 @@ async fn start_host_server(
 
     let app = Router::new()
         .route("/ping", get(route_ping))
+        .route("/sync/version", get(route_sync_version))
         .route("/sync/bundle", get(route_sync_bundle))
         .route("/relay", axum::routing::any(route_relay))
         .route("/push/chat", post(route_push_chat))
@@ -1351,6 +1386,7 @@ fn save_character(data: String) -> Result<String, String> {
     let path = dir.join(format!("{}.json", id));
     let pretty_str = serde_json::to_string_pretty(&char_val).unwrap_or(data);
     fs::write(&path, pretty_str).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(id.to_string())
 }
 
@@ -1389,6 +1425,7 @@ fn delete_character(id: String) -> Result<(), String> {
     if chats_dir.exists() {
         fs::remove_dir_all(&chats_dir).ok();
     }
+    bump_host_revision();
     Ok(())
 }
 
@@ -1402,6 +1439,7 @@ fn save_memory(character_id: String, data: String) -> Result<(), String> {
     let path = dir.join(format!("{}.json", character_id));
     fs::write(&path, serde_json::to_string_pretty(&memory).unwrap())
         .map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1443,6 +1481,7 @@ fn save_chat(character_id: String, data: String) -> Result<(), String> {
 
     let pretty_str = serde_json::to_string_pretty(&session_val).unwrap_or(data);
     fs::write(&path, pretty_str).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1479,6 +1518,7 @@ fn delete_chat(character_id: String, chat_id: String) -> Result<(), String> {
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
+    bump_host_revision();
     Ok(())
 }
 
@@ -1490,6 +1530,7 @@ fn save_settings(data: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join("settings.json");
     fs::write(&path, &data).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1510,6 +1551,7 @@ fn save_genai_history(data: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join("genai_history.json");
     fs::write(&path, &data).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1531,6 +1573,7 @@ fn save_game_state(data: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join("games_state.json");
     fs::write(&path, &data).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1552,6 +1595,7 @@ fn save_group_state(data: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join("groups.json");
     fs::write(&path, &data).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1571,6 +1615,7 @@ fn save_group_sessions(group_id: String, data: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join(format!("{}.json", group_id));
     fs::write(&path, &data).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1590,6 +1635,7 @@ fn delete_group_sessions(group_id: String) -> Result<(), String> {
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
+    bump_host_revision();
     Ok(())
 }
 
@@ -1705,6 +1751,7 @@ fn save_skill(filename: String, content: String) -> Result<(), String> {
     
     let path = dir.join(&filename);
     fs::write(&path, content).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1720,6 +1767,7 @@ fn delete_skill(filename: String) -> Result<(), String> {
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
+    bump_host_revision();
     Ok(())
 }
 
@@ -1844,6 +1892,7 @@ fn save_credential(provider: String, key: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join(format!("{}.txt", provider));
     fs::write(&path, key).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1863,6 +1912,7 @@ fn save_genai_memories(data: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join("genai_memories.json");
     fs::write(&path, data).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1894,6 +1944,7 @@ fn save_lorebook(data: String) -> Result<String, String> {
     let path = dir.join(format!("{}.json", id));
     let pretty_str = serde_json::to_string_pretty(&lb_val).unwrap_or(data);
     fs::write(&path, pretty_str).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(id.to_string())
 }
 
@@ -1925,6 +1976,7 @@ fn delete_lorebook(id: String) -> Result<(), String> {
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
+    bump_host_revision();
     Ok(())
 }
 
@@ -1934,6 +1986,7 @@ fn save_lorebook_settings(data: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join("lorebook_settings.json");
     fs::write(&path, data).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 
@@ -1953,6 +2006,7 @@ fn save_active_lorebooks(data: String) -> Result<(), String> {
     ensure_dir(&dir);
     let path = dir.join("active_lorebooks.json");
     fs::write(&path, data).map_err(|e| e.to_string())?;
+    bump_host_revision();
     Ok(())
 }
 

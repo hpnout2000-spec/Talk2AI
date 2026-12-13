@@ -3567,8 +3567,9 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   let testMsgs = buildTestMessages(trimmedMessages);
   let exactTokensObj = await api.countMessagesTokensDetailed(testMsgs, signal);
 
-  // Prune further if the server token count exceeds the limit (leaving 15 tokens free)
-  while (exactTokensObj.value > maxContext - 15 && trimmedMessages.length > 0) {
+  // Prune further if the server token count exceeds the limit (leaving 15 tokens free),
+  // but always keep at least the latest user message so current prompts (including /btw) are never dropped.
+  while (exactTokensObj.value > maxContext - 15 && trimmedMessages.length > 1) {
     trimmedMessages.shift(); // Remove the oldest message
     testMsgs = buildTestMessages(trimmedMessages);
     exactTokensObj = await api.countMessagesTokensDetailed(testMsgs, signal);
@@ -3843,6 +3844,11 @@ Before answering, you must use your internal monologue channel.
   const resolvedDicePrompt = getResolvedDiceSystemPrompt(settings, character, userName);
   if (resolvedDicePrompt) {
     systemContent = systemContent ? `${resolvedDicePrompt}\n\n${systemContent}` : resolvedDicePrompt;
+  }
+
+  if (options.activeBtwTurnId) {
+    const btwGuidance = 'Note: The user message may begin with a <system-reminder> notice for a /btw side question. Follow it silently without quoting the tag, and answer the user question directly.';
+    systemContent = systemContent ? `${systemContent}\n\n${btwGuidance}` : btwGuidance;
   }
 
   // Prepend <|think|> for Gemma 4 thinking models when reasoning effort is active and Google's thinking preset is enabled

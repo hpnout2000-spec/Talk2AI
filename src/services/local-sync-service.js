@@ -46,8 +46,10 @@ class LocalSyncService {
     this.hostIp        = '';
     this.hostPort      = 8765;
     this.clientCount   = 0;
+    this.lastKnownRevision = 0;
 
     this._statusPollInterval = null;
+    this._hostUpdatesPollInterval = null;
   }
 
   // ────────────────────────────────────────────────────────────────────
@@ -100,9 +102,13 @@ class LocalSyncService {
       this.isClientMode = true;
       this.hostBaseUrl  = base;
       this.hostKey      = key;
+      if (typeof json.revision === 'number') {
+        this.lastKnownRevision = json.revision;
+      }
 
       // Persist for next session
       this._savePersisted(ip, port, key);
+      this.startHostUpdatesPolling();
 
       return { ok: true };
     } catch (err) {
@@ -121,6 +127,9 @@ class LocalSyncService {
     this.isClientMode = false;
     this.hostBaseUrl  = '';
     this.hostKey      = '';
+    this.lastKnownRevision = 0;
+    this.stopHostUpdatesPolling();
+    window.dispatchEvent(new CustomEvent('local-sync-up-to-date'));
   }
 
   /**
@@ -144,6 +153,10 @@ class LocalSyncService {
       const bundle = JSON.parse(respText);
 
       await this._applyBundle(bundle);
+      if (typeof bundle.revision === 'number') {
+        this.lastKnownRevision = bundle.revision;
+      }
+      window.dispatchEvent(new CustomEvent('local-sync-up-to-date'));
       return { ok: true };
     } catch (err) {
       return { ok: false, error: err.message || String(err) };
@@ -302,6 +315,50 @@ class LocalSyncService {
     }
   }
 
+  startHostUpdatesPolling() {
+    this.stopHostUpdatesPolling();
+    if (!this.isClientMode) return;
+
+    const checkUpdates = async () => {
+      if (!this.isClientMode) {
+        this.stopHostUpdatesPolling();
+        return;
+      }
+      try {
+        const invoke = window.__TAURI_INTERNALS__?.invoke;
+        if (!invoke) return;
+        const url = `${this.hostBaseUrl}/sync/version?key=${encodeURIComponent(this.hostKey)}`;
+        const respText = await invoke('client_http_request', {
+          method: 'GET',
+          url,
+          body: null,
+          headers: this.getSyncHeaders(),
+          timeoutSecs: 4,
+        });
+        const json = JSON.parse(respText);
+        const rev = Number(json?.revision || 0);
+        if (rev > 0) {
+          if (this.lastKnownRevision === 0) {
+            this.lastKnownRevision = rev;
+          } else if (rev > this.lastKnownRevision) {
+            window.dispatchEvent(new CustomEvent('local-sync-host-updates-available', {
+              detail: { revision: rev },
+            }));
+          }
+        }
+      } catch { /* ignore transient network glitches */ }
+    };
+
+    this._hostUpdatesPollInterval = setInterval(checkUpdates, 4000);
+  }
+
+  stopHostUpdatesPolling() {
+    if (this._hostUpdatesPollInterval) {
+      clearInterval(this._hostUpdatesPollInterval);
+      this._hostUpdatesPollInterval = null;
+    }
+  }
+
   // ────────────────────────────────────────────────────────────────────
   // Internal helpers
   // ────────────────────────────────────────────────────────────────────
@@ -312,7 +369,7 @@ class LocalSyncService {
       const invoke = window.__TAURI_INTERNALS__?.invoke;
       if (!invoke) throw new Error('Tauri not available');
 
-      await invoke('client_http_request', {
+      const respText = await invoke('client_http_request', {
         method: options.method || 'POST',
         url,
         body: options.body || null,
@@ -322,6 +379,14 @@ class LocalSyncService {
         },
         timeoutSecs: 8,
       });
+      try {
+        const parsed = respText ? JSON.parse(respText) : null;
+        if (parsed && typeof parsed.revision === 'number' && this.lastKnownRevision > 0) {
+          if (parsed.revision === this.lastKnownRevision + 1) {
+            this.lastKnownRevision = parsed.revision;
+          }
+        }
+      } catch { /* ignore non-JSON */ }
     } catch (err) {
       const errMsg = err.message || String(err);
       if (attempt < PUSH_RETRY_ATTEMPTS) {
