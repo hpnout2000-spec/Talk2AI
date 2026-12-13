@@ -544,6 +544,18 @@ export const api = {
       const repPenalty = options.rep_penalty ?? activeSource.rep_penalty ?? (isGenAI ? settings.genai_rep_penalty : settings.rep_penalty);
       const presPenalty = options.presence_penalty ?? activeSource.presence_penalty ?? (isGenAI ? settings.genai_presence_penalty : settings.presence_penalty) ?? 0.0;
 
+      const splitTempEnabled = options.split_temp_enabled ?? activeSource.split_temp_enabled ?? (isGenAI ? settings.genai_split_temp_enabled : settings.split_temp_enabled) ?? false;
+      const thinkingTemp = options.thinking_temperature ?? activeSource.thinking_temperature ?? (isGenAI ? settings.genai_thinking_temperature : settings.thinking_temperature) ?? 0.9;
+      const answerTemp = options.answer_temperature ?? activeSource.answer_temperature ?? (isGenAI ? settings.genai_answer_temperature : settings.answer_temperature) ?? 0.6;
+      const useSplitTemp = Boolean(
+        splitTempEnabled &&
+        options.temperature === undefined &&
+        (isThinking || completionMode === 'text_completion' || settings.jinja_adaptive_thinking === false)
+      );
+      if (useSplitTemp) {
+        temp = answerTemp;
+      }
+
       let body;
       if (completionMode === 'text_completion') {
         const instructId = activeSource.active_instruct_template_id || (isGenAI ? settings.genai_active_instruct_template_id : settings.active_instruct_template_id) || 'gemma2';
@@ -603,6 +615,10 @@ export const api = {
       const sf = options.smoothing_factor ?? activeSource.smoothing_factor ?? (isGenAI ? settings.genai_smoothing_factor : settings.smoothing_factor) ?? 0;
       if (sf > 0) {
         body.smoothing_factor = sf;
+      }
+
+      if (useSplitTemp) {
+        body.thinking_temperature = thinkingTemp;
       }
       
       if (minPEnabled) {

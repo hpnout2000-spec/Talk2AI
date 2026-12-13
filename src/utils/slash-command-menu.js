@@ -7,9 +7,10 @@
  *
  * @param {HTMLTextAreaElement} input
  * @param {() => Array<{command: string, label?: string, description?: string}>} getCommands
+ * @param {{ onSelect?: (cmd: object, ctx: { input: HTMLTextAreaElement, close: () => void }) => boolean }} [options]
  * @returns {{ refresh: () => void, close: () => void, destroy: () => void }}
  */
-export function attachSlashCommandMenu(input, getCommands) {
+export function attachSlashCommandMenu(input, getCommands, options = {}) {
   if (!input) {
     return { refresh() {}, close() {}, destroy() {} };
   }
@@ -159,6 +160,12 @@ export function attachSlashCommandMenu(input, getCommands) {
   const selectCommand = (index) => {
     const cmd = visibleCommands[index];
     if (!cmd) return;
+
+    if (typeof options?.onSelect === 'function' && options.onSelect(cmd, { input, close }) === true) {
+      close();
+      input.focus();
+      return;
+    }
 
     input.value = `${cmd.command} `;
     const end = input.value.length;

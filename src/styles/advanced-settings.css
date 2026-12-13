@@ -994,7 +994,8 @@ body.advanced-animations-blur-enabled #advanced-settings-modal .modal-content.ad
 #adv-setting-genai-system-prompt,
 #preset-name,
 #preset-content,
-#adv-ai-comments-prompt {
+#adv-ai-comments-prompt,
+#adv-dice-system-prompt {
   user-select: text !important;
   -webkit-user-select: text !important;
 }

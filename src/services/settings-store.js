@@ -2,6 +2,8 @@
    Settings Store — Persistent app settings via Tauri or localStorage
    ════════════════════════════════════════════════════════════════════ */
 
+import { DEFAULT_DICE_MAX_SIDES, DEFAULT_DICE_SYSTEM_PROMPT } from '../utils/dice.js';
+
 export const DEFAULT_INSTRUCT_TEMPLATES = [
   {
     id: 'gemma2',
@@ -239,6 +241,9 @@ const STD_SAMPLER_DEFAULTS = {
   dynatemp_max: 1.35,
   dynatemp_range: 0.0,
   dynatemp_exponent: 1.0,
+  split_temp_enabled: false,
+  thinking_temperature: 0.9,
+  answer_temperature: 0.6,
   typical_p: 1.0,
   typical_p_enabled: false,
   frequency_penalty: 0.0,
@@ -327,6 +332,9 @@ const DEFAULTS = {
   dynatemp_max: 1.35,
   dynatemp_range: 0.0,
   dynatemp_exponent: 1.0,
+  split_temp_enabled: false,
+  thinking_temperature: 0.9,
+  answer_temperature: 0.6,
   typical_p_enabled: false,
   typical_p: 1.0,
   frequency_penalty_enabled: false,
@@ -417,6 +425,9 @@ const DEFAULTS = {
   genai_dynatemp_max: 1.35,
   genai_dynatemp_range: 0.0,
   genai_dynatemp_exponent: 1.0,
+  genai_split_temp_enabled: false,
+  genai_thinking_temperature: 0.9,
+  genai_answer_temperature: 0.6,
   genai_dry_multiplier_enabled: false,
   genai_dry_multiplier: 0.8,
   genai_dry_base: 1.75,
@@ -571,7 +582,10 @@ const DEFAULTS = {
   cowriter_prompt_auto: "You're a professional writer. Analyze, match the tone and adapt to previous writing then write a continuetion of the story.",
   cowriter_prompt_manual: "You're a professional writer. Analyze, match the tone and adapt to previous writing then write a continuetion of the story. IMPORTANT: Write exactly {wordCount} words.",
   cowriter_prompt_instruction: "You're a professional writer. Analyze, match the tone and adapt to previous writing then write a continuation of the story. Incorporate the direction: \"{instruction}\". Write a continuation of length: {lengthConstraint}.",
-  cowriter_stories: []
+  cowriter_stories: [],
+  dice_max_sides: DEFAULT_DICE_MAX_SIDES,
+  dice_prompt_enabled: true,
+  dice_system_prompt: DEFAULT_DICE_SYSTEM_PROMPT
 };
 
 let settings = { ...DEFAULTS };
@@ -770,5 +784,8 @@ export const SETTING_META = {
   genai_adaptive_decay: { label: 'GenAI Adaptive Decay', type: 'number' },
   genai_adaptive_decay_enabled: { label: 'Enable GenAI Adaptive Decay', type: 'bool' },
   genai_presence_penalty: { label: 'GenAI Presence Penalty', type: 'number' },
+  dice_max_sides: { label: 'Dice Max Sides', type: 'number' },
+  dice_prompt_enabled: { label: 'Enable Dice System Prompt', type: 'bool' },
+  dice_system_prompt: { label: 'Dice System Prompt', type: 'string' },
 };
 

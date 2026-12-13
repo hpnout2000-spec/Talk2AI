@@ -3,6 +3,7 @@
    ════════════════════════════════════════════════════════════════════ */
 
 import { settingsStore, DEFAULT_GENERATION_PRESETS, DEFAULT_INSTRUCT_TEMPLATES, DEFAULT_CONTEXT_TEMPLATES } from '../services/settings-store.js';
+import { DEFAULT_DICE_SYSTEM_PROMPT, clampDiceMaxSides } from '../utils/dice.js';
 import { showToast, showConfirm, closeModal, openWindow, closeWindow } from '../main.js';
 
 let modal;
@@ -15,6 +16,10 @@ let presetNameInput;
 let presetContentInput;
 let btnAddPreset;
 let aiCommentsPromptInput;
+let dicePromptInput;
+let dicePromptEnabledToggle;
+let diceMaxSidesRange;
+let diceMaxSidesValueLabel;
 
 let currentSettings;
 let editingPresetId = null;
@@ -123,6 +128,10 @@ export function initAdvancedSettings() {
   presetContentInput = document.getElementById('preset-content');
   btnAddPreset = document.getElementById('btn-add-preset');
   aiCommentsPromptInput = document.getElementById('adv-ai-comments-prompt');
+  dicePromptInput = document.getElementById('adv-dice-system-prompt');
+  dicePromptEnabledToggle = document.getElementById('adv-setting-dice-prompt-enabled');
+  diceMaxSidesRange = document.getElementById('adv-setting-dice-max-sides');
+  diceMaxSidesValueLabel = document.getElementById('adv-dice-max-sides-value');
 
   // Listen for open event
   window.addEventListener('open-advanced-settings', openModal);
@@ -228,6 +237,8 @@ export function initAdvancedSettings() {
   setupRangeInput('adv-setting-dynatemp-max', 'adv-dynatemp-max-value', false);
   setupRangeInput('adv-setting-dynatemp-range', 'adv-dynatemp-range-value', false);
   setupRangeInput('adv-setting-dynatemp-exponent', 'adv-dynatemp-exponent-value', false);
+  setupRangeInput('adv-setting-thinking-temperature', 'adv-thinking-temperature-value', false);
+  setupRangeInput('adv-setting-answer-temperature', 'adv-answer-temperature-value', false);
   setupRangeInput('adv-setting-top-n-sigma', 'adv-top-n-sigma-value', false);
   setupRangeInput('adv-setting-rep-pen-range', 'adv-rep-pen-range-value', false);
   setupRangeInput('adv-setting-rep-pen-slope', 'adv-rep-pen-slope-value', false);
@@ -247,6 +258,8 @@ export function initAdvancedSettings() {
   setupRangeInput('adv-setting-genai-dynatemp-max', 'adv-genai-dynatemp-max-value', true);
   setupRangeInput('adv-setting-genai-dynatemp-range', 'adv-genai-dynatemp-range-value', true);
   setupRangeInput('adv-setting-genai-dynatemp-exponent', 'adv-genai-dynatemp-exponent-value', true);
+  setupRangeInput('adv-setting-genai-thinking-temperature', 'adv-genai-thinking-temperature-value', true);
+  setupRangeInput('adv-setting-genai-answer-temperature', 'adv-genai-answer-temperature-value', true);
   setupRangeInput('adv-setting-genai-top-n-sigma', 'adv-genai-top-n-sigma-value', true);
   setupRangeInput('adv-setting-genai-rep-pen-range', 'adv-genai-rep-pen-range-value', true);
   setupRangeInput('adv-setting-genai-rep-pen-slope', 'adv-genai-rep-pen-slope-value', true);
@@ -263,11 +276,13 @@ export function initAdvancedSettings() {
   setupGroupToggle('adv-setting-mirostat-enabled', 'mirostat-controls');
   setupGroupToggle('adv-setting-xtc-enabled', 'xtc-controls');
   setupGroupToggle('adv-setting-dynatemp-enabled', 'dynatemp-controls');
+  setupGroupToggle('adv-setting-split-temp-enabled', 'split-temp-controls');
   setupGroupToggle('adv-setting-rep-pen-range-enabled', 'rep-pen-range-controls');
   setupGroupToggle('adv-setting-guidance-scale-enabled', 'guidance-scale-controls');
   setupGroupToggle('adv-setting-genai-mirostat-enabled', 'genai-mirostat-controls');
   setupGroupToggle('adv-setting-genai-xtc-enabled', 'genai-xtc-controls');
   setupGroupToggle('adv-setting-genai-dynatemp-enabled', 'genai-dynatemp-controls');
+  setupGroupToggle('adv-setting-genai-split-temp-enabled', 'genai-split-temp-controls');
   setupGroupToggle('adv-setting-genai-rep-pen-range-enabled', 'genai-rep-pen-range-controls');
   setupGroupToggle('adv-setting-genai-guidance-scale-enabled', 'genai-guidance-scale-controls');
 
@@ -310,7 +325,14 @@ export function initAdvancedSettings() {
       if (currentSettings?.active_generation_preset_id === currentSettings?.active_genai_generation_preset_id) {
         const otherId = isGenAI ? id.replace('adv-setting-genai-', 'adv-setting-') : id.replace('adv-setting-', 'adv-setting-genai-');
         const otherEl = document.getElementById(otherId);
-        if (otherEl) otherEl.checked = el.checked;
+        if (otherEl) {
+          otherEl.checked = el.checked;
+          const otherControlsId = isGenAI
+            ? id.replace('adv-setting-genai-', '').replace('-enabled', '-controls')
+            : 'genai-' + id.replace('adv-setting-', '').replace('-enabled', '-controls');
+          const otherCtrls = document.getElementById(otherControlsId);
+          if (otherCtrls) otherCtrls.style.display = el.checked ? 'flex' : 'none';
+        }
       }
       updateAllToggleVisualStates();
       updateActiveGenerationPreset(isGenAI);
@@ -328,6 +350,7 @@ export function initAdvancedSettings() {
   addToggleListener('adv-setting-mirostat-enabled', false);
   addToggleListener('adv-setting-xtc-enabled', false);
   addToggleListener('adv-setting-dynatemp-enabled', false);
+  addToggleListener('adv-setting-split-temp-enabled', false);
   addToggleListener('adv-setting-top-n-sigma-enabled', false);
   addToggleListener('adv-setting-rep-pen-range-enabled', false);
   addToggleListener('adv-setting-min-tokens-enabled', false);
@@ -348,6 +371,7 @@ export function initAdvancedSettings() {
   addToggleListener('adv-setting-genai-mirostat-enabled', true);
   addToggleListener('adv-setting-genai-xtc-enabled', true);
   addToggleListener('adv-setting-genai-dynatemp-enabled', true);
+  addToggleListener('adv-setting-genai-split-temp-enabled', true);
   addToggleListener('adv-setting-genai-top-n-sigma-enabled', true);
   addToggleListener('adv-setting-genai-rep-pen-range-enabled', true);
   addToggleListener('adv-setting-genai-min-tokens-enabled', true);
@@ -648,6 +672,35 @@ export function initAdvancedSettings() {
       }
     });
   }
+
+  // Tool prompts (/dice) controls
+  if (diceMaxSidesRange) {
+    diceMaxSidesRange.addEventListener('input', () => {
+      const sides = clampDiceMaxSides(diceMaxSidesRange.value);
+      if (diceMaxSidesValueLabel) {
+        diceMaxSidesValueLabel.textContent = `1 – ${sides}`;
+      }
+    });
+  }
+
+  const btnResetDicePrompt = document.getElementById('btn-reset-dice-prompt');
+  if (btnResetDicePrompt) {
+    btnResetDicePrompt.addEventListener('click', () => {
+      if (dicePromptInput) {
+        dicePromptInput.value = DEFAULT_DICE_SYSTEM_PROMPT;
+      }
+      if (dicePromptEnabledToggle) {
+        dicePromptEnabledToggle.checked = true;
+      }
+      if (diceMaxSidesRange) {
+        diceMaxSidesRange.value = '20';
+      }
+      if (diceMaxSidesValueLabel) {
+        diceMaxSidesValueLabel.textContent = '1 – 20';
+      }
+      showToast('Default dice prompt restored');
+    });
+  }
 }
 
 function openModal() {
@@ -786,6 +839,22 @@ function loadSettingsToUI() {
 
   if (aiCommentsPromptInput) {
     aiCommentsPromptInput.value = currentSettings.ai_comments_prompt || "";
+  }
+
+  if (dicePromptInput) {
+    dicePromptInput.value = currentSettings.dice_system_prompt !== undefined
+      ? currentSettings.dice_system_prompt
+      : DEFAULT_DICE_SYSTEM_PROMPT;
+  }
+  if (dicePromptEnabledToggle) {
+    dicePromptEnabledToggle.checked = currentSettings.dice_prompt_enabled !== false;
+  }
+  const diceMaxSides = clampDiceMaxSides(currentSettings.dice_max_sides);
+  if (diceMaxSidesRange) {
+    diceMaxSidesRange.value = String(diceMaxSides);
+  }
+  if (diceMaxSidesValueLabel) {
+    diceMaxSidesValueLabel.textContent = `1 – ${diceMaxSides}`;
   }
   
   const historyToggle = document.getElementById('setting-ai-comments-history');
@@ -1341,6 +1410,9 @@ function extractExtendedSamplersFromUI(isGenAI) {
     dynatemp_max: parseFloat(document.getElementById(`${prefix}dynatemp-max`)?.value ?? 1.35),
     dynatemp_range: parseFloat(document.getElementById(`${prefix}dynatemp-range`)?.value ?? 0.0),
     dynatemp_exponent: parseFloat(document.getElementById(`${prefix}dynatemp-exponent`)?.value ?? 1.0),
+    split_temp_enabled: document.getElementById(`${prefix}split-temp-enabled`)?.checked ?? false,
+    thinking_temperature: parseFloat(document.getElementById(`${prefix}thinking-temperature`)?.value ?? 0.9),
+    answer_temperature: parseFloat(document.getElementById(`${prefix}answer-temperature`)?.value ?? 0.6),
     top_n_sigma_enabled: document.getElementById(`${prefix}top-n-sigma-enabled`)?.checked ?? false,
     top_n_sigma: parseFloat(document.getElementById(`${prefix}top-n-sigma`)?.value ?? 0.0),
     rep_pen_range_enabled: document.getElementById(`${prefix}rep-pen-range-enabled`)?.checked ?? false,
@@ -1404,6 +1476,15 @@ function applyExtendedSamplersToUI(preset, isGenAI) {
   setRangeValue(`${prefix}dynatemp-max`, `${valPrefix}dynatemp-max-value`, preset.dynatemp_max ?? 1.35);
   setRangeValue(`${prefix}dynatemp-range`, `${valPrefix}dynatemp-range-value`, preset.dynatemp_range ?? 0.0);
   setRangeValue(`${prefix}dynatemp-exponent`, `${valPrefix}dynatemp-exponent-value`, preset.dynatemp_exponent ?? 1.0);
+
+  const splitTempEnabled = preset.split_temp_enabled ?? false;
+  if (document.getElementById(`${prefix}split-temp-enabled`)) {
+    document.getElementById(`${prefix}split-temp-enabled`).checked = splitTempEnabled;
+    const ctrls = document.getElementById(`${controlsPrefix}split-temp-controls`);
+    if (ctrls) ctrls.style.display = splitTempEnabled ? 'flex' : 'none';
+  }
+  setRangeValue(`${prefix}thinking-temperature`, `${valPrefix}thinking-temperature-value`, preset.thinking_temperature ?? 0.9);
+  setRangeValue(`${prefix}answer-temperature`, `${valPrefix}answer-temperature-value`, preset.answer_temperature ?? 0.6);
 
   if (document.getElementById(`${prefix}top-n-sigma-enabled`)) document.getElementById(`${prefix}top-n-sigma-enabled`).checked = preset.top_n_sigma_enabled ?? false;
   setRangeValue(`${prefix}top-n-sigma`, `${valPrefix}top-n-sigma-value`, preset.top_n_sigma ?? 0.0);
@@ -2017,6 +2098,9 @@ async function saveAll() {
     dynatemp_max: activeStdPreset?.dynatemp_max ?? parseFloat(document.getElementById('adv-setting-dynatemp-max')?.value ?? (currentSettings.dynatemp_max ?? 1.35)),
     dynatemp_range: activeStdPreset?.dynatemp_range ?? parseFloat(document.getElementById('adv-setting-dynatemp-range')?.value ?? (currentSettings.dynatemp_range ?? 0.0)),
     dynatemp_exponent: activeStdPreset?.dynatemp_exponent ?? parseFloat(document.getElementById('adv-setting-dynatemp-exponent')?.value ?? (currentSettings.dynatemp_exponent ?? 1.0)),
+    split_temp_enabled: activeStdPreset?.split_temp_enabled ?? (document.getElementById('adv-setting-split-temp-enabled') ? document.getElementById('adv-setting-split-temp-enabled').checked : (currentSettings.split_temp_enabled ?? false)),
+    thinking_temperature: activeStdPreset?.thinking_temperature ?? parseFloat(document.getElementById('adv-setting-thinking-temperature')?.value ?? (currentSettings.thinking_temperature ?? 0.9)),
+    answer_temperature: activeStdPreset?.answer_temperature ?? parseFloat(document.getElementById('adv-setting-answer-temperature')?.value ?? (currentSettings.answer_temperature ?? 0.6)),
     active_generation_preset_id: currentSettings.active_generation_preset_id,
 
     genai_max_tokens: activeGenAIPreset?.max_tokens ?? parseInt(document.getElementById('adv-setting-genai-max-tokens').value),
@@ -2049,6 +2133,9 @@ async function saveAll() {
     genai_dynatemp_max: activeGenAIPreset?.dynatemp_max ?? parseFloat(document.getElementById('adv-setting-genai-dynatemp-max')?.value ?? (currentSettings.genai_dynatemp_max ?? 1.35)),
     genai_dynatemp_range: activeGenAIPreset?.dynatemp_range ?? parseFloat(document.getElementById('adv-setting-genai-dynatemp-range')?.value ?? (currentSettings.genai_dynatemp_range ?? 0.0)),
     genai_dynatemp_exponent: activeGenAIPreset?.dynatemp_exponent ?? parseFloat(document.getElementById('adv-setting-genai-dynatemp-exponent')?.value ?? (currentSettings.genai_dynatemp_exponent ?? 1.0)),
+    genai_split_temp_enabled: activeGenAIPreset?.split_temp_enabled ?? (document.getElementById('adv-setting-genai-split-temp-enabled') ? document.getElementById('adv-setting-genai-split-temp-enabled').checked : (currentSettings.genai_split_temp_enabled ?? false)),
+    genai_thinking_temperature: activeGenAIPreset?.thinking_temperature ?? parseFloat(document.getElementById('adv-setting-genai-thinking-temperature')?.value ?? (currentSettings.genai_thinking_temperature ?? 0.9)),
+    genai_answer_temperature: activeGenAIPreset?.answer_temperature ?? parseFloat(document.getElementById('adv-setting-genai-answer-temperature')?.value ?? (currentSettings.genai_answer_temperature ?? 0.6)),
     active_genai_generation_preset_id: currentSettings.active_genai_generation_preset_id,
     genai_system_prompt_addition: document.getElementById('adv-setting-genai-system-prompt') ? document.getElementById('adv-setting-genai-system-prompt').value.trim() : (currentSettings.genai_system_prompt_addition || ""),
     
@@ -2141,6 +2228,9 @@ async function saveAll() {
 
     ai_comments_prompt: aiCommentsPromptInput ? aiCommentsPromptInput.value.trim() : currentSettings.ai_comments_prompt,
     ai_comments_history_enabled: historyToggle ? historyToggle.checked : currentSettings.ai_comments_history_enabled,
+    dice_prompt_enabled: dicePromptEnabledToggle ? dicePromptEnabledToggle.checked : (currentSettings.dice_prompt_enabled !== false),
+    dice_max_sides: diceMaxSidesRange ? clampDiceMaxSides(diceMaxSidesRange.value) : clampDiceMaxSides(currentSettings.dice_max_sides),
+    dice_system_prompt: dicePromptInput ? dicePromptInput.value.trim() : currentSettings.dice_system_prompt,
   };
 
   currentSettings = { ...currentSettings, ...updatedSettings };
@@ -2990,6 +3080,9 @@ async function handleImportPresetFile(file) {
           dynatemp_max: d.max_temp !== undefined ? parseFloat(d.max_temp) : (d.dynatemp_max !== undefined ? parseFloat(d.dynatemp_max) : 3.0),
           dynatemp_range: (d.max_temp !== undefined && d.min_temp !== undefined) ? Math.max(0, (parseFloat(d.max_temp) - parseFloat(d.min_temp)) / 2) : (d.dynatemp_range !== undefined ? parseFloat(d.dynatemp_range) : 0.0),
           dynatemp_exponent: d.dynatemp_exponent !== undefined ? parseFloat(d.dynatemp_exponent) : 1.0,
+          split_temp_enabled: d.thinking_temperature !== undefined ? true : !!d.split_temp_enabled,
+          thinking_temperature: d.thinking_temperature !== undefined ? parseFloat(d.thinking_temperature) : 0.9,
+          answer_temperature: d.answer_temperature !== undefined ? parseFloat(d.answer_temperature) : (d.temp !== undefined ? parseFloat(d.temp) : (d.temperature !== undefined ? parseFloat(d.temperature) : 0.6)),
 
           // Extended samplers
           typical_p_enabled: (d.typical_p !== undefined && parseFloat(d.typical_p) < 1) || !!d.typical_p_enabled,
@@ -3105,6 +3198,9 @@ async function handleImportPresetFile(file) {
         dynatemp_max: activeGenPreset.dynatemp_max,
         dynatemp_range: activeGenPreset.dynatemp_range,
         dynatemp_exponent: activeGenPreset.dynatemp_exponent,
+        split_temp_enabled: activeGenPreset.split_temp_enabled,
+        thinking_temperature: activeGenPreset.thinking_temperature,
+        answer_temperature: activeGenPreset.answer_temperature,
         typical_p: activeGenPreset.typical_p,
         typical_p_enabled: activeGenPreset.typical_p_enabled,
         frequency_penalty: activeGenPreset.frequency_penalty,

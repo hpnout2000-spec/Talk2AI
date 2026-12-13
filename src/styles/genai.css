@@ -1079,6 +1079,37 @@ body.genai-fullscreen .genai-empty-state {
   white-space: nowrap;
 }
 
+.genai-btw-collapse-toggle {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  padding: 4px 8px;
+  margin: 4px auto;
+  font-size: var(--text-xs);
+  color: var(--text-secondary);
+  opacity: 0.65;
+  font-style: italic;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  cursor: pointer;
+  user-select: none;
+  transition: opacity 0.2s ease;
+}
+
+.genai-btw-collapse-toggle:hover {
+  opacity: 0.9;
+}
+
+.genai-btw-branch-group {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.genai-btw-branch-group.is-collapsed {
+  display: none;
+}
+
 .genai-msg.generating .genai-msg-footer {
   opacity: 0;
   pointer-events: none;

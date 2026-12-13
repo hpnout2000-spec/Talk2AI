@@ -36,8 +36,25 @@ import { openSettingsView } from './settings-panel.js';
 import { parseMessageExamples } from '../utils/message-examples-parser.js';
 import { replaceCharUserMacros } from '../utils/text-completion-formatter.js';
 import { resolveJailbreakPrefill } from '../utils/jailbreak.js';
-import { getChatSlashCommands, parseChatSlashCommands } from '../utils/slash-commands.js';
+import {
+  getChatSlashCommands,
+  parseChatSlashCommands,
+  injectBtwReminderIntoUserMessage,
+  resolveBtwTurnId,
+  formatBtwCollapseText,
+  createBtwCollapseGroup,
+  collapseTrailingBtwElements,
+} from '../utils/slash-commands.js';
 import { attachSlashCommandMenu } from '../utils/slash-command-menu.js';
+import {
+  DICE_COMMAND,
+  DICE_MIN_SIDES,
+  DICE_MAX_SIDES,
+  clampDiceMaxSides,
+  rollDice,
+  injectDiceReminderIntoUserMessage,
+  getDiceSystemPromptAddition,
+} from '../utils/dice.js';
 // Lazy notify GenAI panel when a response arrives (avoids circular import)
 function notifyGenAI(response, characterName) {
   import('../components/genai-panel.js').then(m => m.notifyGenAIResponse(response, characterName)).catch(() => { });
@@ -157,6 +174,67 @@ let charMorphNotesFull;
 let btnCharMorphEdit;
 let btnInputSettings;
 let inputSettingsPopover;
+let chatDiceContainer;
+let chatDicePillText;
+let chatDiceMaxSelect;
+let btnCancelDice;
+let pendingDiceRoll = null;
+
+function getMessageTextForApi(msg) {
+  if (!msg) return '';
+  if (msg.role === 'user') {
+    let text = msg.translated_content || msg.content || '';
+    text = injectDiceReminderIntoUserMessage(text, msg.dice_roll);
+    text = injectBtwReminderIntoUserMessage(text, !!msg.isBtw);
+    return text;
+  }
+  return msg.original_text || msg.content || '';
+}
+
+function getResolvedDiceSystemPrompt(settings, character, userName) {
+  const dicePrompt = getDiceSystemPromptAddition(settings);
+  if (!dicePrompt) return '';
+  return replaceCharUserMacros(dicePrompt, character?.name || 'Assistant', userName);
+}
+
+function syncPendingDiceUI() {
+  if (!chatDiceContainer) return;
+  if (!pendingDiceRoll) {
+    chatDiceContainer.classList.add('hidden');
+  } else {
+    chatDiceContainer.classList.remove('hidden');
+    if (chatDicePillText) {
+      chatDicePillText.textContent = `Dice: ${pendingDiceRoll.value}`;
+    }
+    if (chatDiceMaxSelect) {
+      chatDiceMaxSelect.value = String(clampDiceMaxSides(pendingDiceRoll.maxSides));
+    }
+  }
+  if (window.updateFeaturesPodWidth) {
+    window.updateFeaturesPodWidth();
+  }
+}
+
+async function activatePendingDiceRoll(overrideSides = null) {
+  const settings = settingsStore.get();
+  const maxSides = overrideSides != null
+    ? clampDiceMaxSides(overrideSides)
+    : clampDiceMaxSides(settings.dice_max_sides);
+
+  if (overrideSides != null && maxSides !== settings.dice_max_sides) {
+    await settingsStore.save({ ...settings, dice_max_sides: maxSides });
+  }
+
+  pendingDiceRoll = rollDice(maxSides);
+  syncPendingDiceUI();
+  return pendingDiceRoll;
+}
+
+function clearPendingDiceRoll() {
+  if (!pendingDiceRoll) return;
+  pendingDiceRoll = null;
+  syncPendingDiceUI();
+}
 
 export function getCharIdleStatus(character) {
   if (!character) return 'Click to expand';
@@ -534,9 +612,61 @@ export function initChat() {
     }
   });
   messageInput = document.getElementById('message-input');
-  attachSlashCommandMenu(messageInput, () => (
-    getChatSlashCommands(settingsStore.get(), false)
-  ));
+  chatDiceContainer = document.getElementById('chat-dice-container');
+  chatDicePillText = document.getElementById('chat-dice-pill-text');
+  chatDiceMaxSelect = document.getElementById('chat-dice-max-select');
+  btnCancelDice = document.getElementById('btn-cancel-dice');
+
+  if (chatDiceMaxSelect) {
+    chatDiceMaxSelect.innerHTML = '';
+    for (let i = DICE_MIN_SIDES; i <= DICE_MAX_SIDES; i++) {
+      const opt = document.createElement('option');
+      opt.value = String(i);
+      opt.textContent = `1–${i}`;
+      chatDiceMaxSelect.appendChild(opt);
+    }
+    chatDiceMaxSelect.value = String(clampDiceMaxSides(settingsStore.get().dice_max_sides));
+    chatDiceMaxSelect.addEventListener('change', async (e) => {
+      e.stopPropagation();
+      const newMax = clampDiceMaxSides(chatDiceMaxSelect.value);
+      await settingsStore.save({ ...settingsStore.get(), dice_max_sides: newMax });
+      await activatePendingDiceRoll(newMax);
+      messageInput?.focus();
+    });
+  }
+
+  if (btnCancelDice) {
+    btnCancelDice.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      clearPendingDiceRoll();
+      messageInput?.focus();
+    });
+  }
+
+  attachSlashCommandMenu(
+    messageInput,
+    () => getChatSlashCommands(settingsStore.get(), false),
+    {
+      onSelect: (cmd) => {
+        if (cmd.command === DICE_COMMAND) {
+          messageInput.value = '';
+          autoResizeTextarea(messageInput);
+          updateChatDockLayout();
+          activatePendingDiceRoll();
+          updateContextIndicator(true);
+          return true;
+        }
+        return false;
+      }
+    }
+  );
+
+  window.addEventListener('settings-updated', () => {
+    sessionBaseTokensCache.clear();
+    tokenCountCache.clear();
+    updateContextIndicator();
+  });
   btnSend = document.getElementById('btn-send');
   btnStop = document.getElementById('btn-stop');
   emptyState = document.getElementById('empty-state');
@@ -1838,6 +1968,23 @@ function renderInputSettings() {
       </div>
     </div>
 
+    <div class="settings-group">
+      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-2);">
+        <h4 style="margin: 0;">Dice Range (/dice)</h4>
+        <span id="input-dice-range-label" style="font-size: var(--text-xs); color: var(--text-secondary); font-weight: 600;">1–${clampDiceMaxSides(settings.dice_max_sides)}</span>
+      </div>
+      <div class="description-depth-slider">
+        <input type="range" id="input-dice-max-slider" min="2" max="20" step="1" value="${clampDiceMaxSides(settings.dice_max_sides)}">
+        <div class="depth-labels">
+          <span>2</span>
+          <span>6</span>
+          <span>10</span>
+          <span>15</span>
+          <span>20</span>
+        </div>
+      </div>
+    </div>
+
     <div class="indicator-management-section">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
         <h4 style="margin: 0;">Mood Indicators</h4>
@@ -1899,6 +2046,15 @@ function renderInputSettings() {
   slider.addEventListener('input', () => {
     const newDepth = parseInt(slider.value);
     settingsStore.save({ ...settingsStore.get(), description_depth: newDepth });
+  });
+
+  // Handler for /dice range
+  const diceSlider = inputSettingsPopover.querySelector('#input-dice-max-slider');
+  const diceRangeLabel = inputSettingsPopover.querySelector('#input-dice-range-label');
+  diceSlider?.addEventListener('input', () => {
+    const newMax = clampDiceMaxSides(diceSlider.value);
+    if (diceRangeLabel) diceRangeLabel.textContent = `1–${newMax}`;
+    settingsStore.save({ ...settingsStore.get(), dice_max_sides: newMax });
   });
 
   // Toggle indicators
@@ -2026,6 +2182,7 @@ export function startNewChat(character = null) {
 
   // Only update global appState if this character is active
   if (appState.currentCharacter?.id === char.id) {
+    if (appState.currentChat) clearPendingDiceRoll();
     appState.currentChat = session;
     clearMessages();
     renderIndicators();
@@ -2072,6 +2229,9 @@ export function startNewChat(character = null) {
 export function loadChat(session) {
   if (!session) return;
   if (appState.currentCharacter?.id !== session.character_id) return;
+  if (appState.currentChat?.id !== session.id) {
+    clearPendingDiceRoll();
+  }
   if (!session.persona_id) {
     session.persona_id = 'default';
   }
@@ -2093,8 +2253,22 @@ export function loadChat(session) {
     window.updateUserNameDisplay();
   }
 
+  let pendingBtwEls = [];
   for (const msg of session.messages) {
-    appendMessage(msg);
+    if (msg.isBtw) {
+      const el = appendMessage(msg);
+      if (el) pendingBtwEls.push(el);
+    } else {
+      if (pendingBtwEls.length > 0) {
+        createBtwCollapseGroup(messagesContainer, pendingBtwEls, {
+          toggleClass: 'btw-collapse-toggle',
+          groupClass: 'btw-branch-group',
+          userSelector: '.message.user',
+        });
+        pendingBtwEls = [];
+      }
+      appendMessage(msg);
+    }
   }
 
   const toggleBtn = document.getElementById('btn-toggle-right-sidebar');
@@ -2120,6 +2294,7 @@ export function loadChat(session) {
 
 export async function selectCharacter(character, sessionId = null) {
   if (!character) {
+    clearPendingDiceRoll();
     appState.currentCharacter = null;
     appState.currentChat = null;
     chatStore.setCurrentSession(null);
@@ -2175,6 +2350,9 @@ export async function selectCharacter(character, sessionId = null) {
   }
 
   const charId = character.id;
+  if (appState.currentCharacter?.id !== charId) {
+    clearPendingDiceRoll();
+  }
   appState.currentCharacter = character;
 
   // Update header
@@ -2341,6 +2519,16 @@ async function sendMessage() {
 
   let session = appState.currentChat;
 
+  if (parsedInput.hasDice && !content) {
+    await activatePendingDiceRoll(parsedInput.diceSidesOverride);
+    messageInput.value = '';
+    autoResizeTextarea(messageInput);
+    updateChatDockLayout();
+    updateContextIndicator(true);
+    messageInput.focus();
+    return;
+  }
+
   if (parsedInput.hasCommand && !content) {
     showToast(isBtw ? 'Type a question after /btw' : 'Type a message after the slash command', 'info');
     return;
@@ -2358,16 +2546,49 @@ async function sendMessage() {
     return;
   }
 
+  let diceRollToAttach = null;
+  if (!isBtw) {
+    if (parsedInput.hasDice) {
+      if (parsedInput.diceSidesOverride != null && parsedInput.diceSidesOverride !== settings.dice_max_sides) {
+        await settingsStore.save({ ...settings, dice_max_sides: clampDiceMaxSides(parsedInput.diceSidesOverride) });
+      }
+      diceRollToAttach = rollDice(parsedInput.diceSidesOverride ?? settings.dice_max_sides);
+      clearPendingDiceRoll();
+    } else if (pendingDiceRoll) {
+      diceRollToAttach = { ...pendingDiceRoll };
+      clearPendingDiceRoll();
+    }
+  }
+
   if (!session) {
     startNewChat(character);
     session = appState.currentChat;
   }
 
-  const btwTurnId = isBtw ? `btw_${Date.now()}_${Math.random().toString(36).slice(2, 7)}` : null;
+  const btwTurnId = isBtw ? resolveBtwTurnId(session.messages) : null;
   const btwMeta = isBtw ? { isBtw: true, btw_turn_id: btwTurnId } : null;
+  const userExtraMeta = {
+    ...(btwMeta || {}),
+    ...(diceRollToAttach ? { dice_roll: diceRollToAttach } : {}),
+  };
+
+  if (!isBtw) {
+    collapseTrailingBtwElements(messagesContainer, {
+      btwSelector: '.message.btw-message',
+      toggleClass: 'btw-collapse-toggle',
+      groupClass: 'btw-branch-group',
+      userSelector: '.message.user',
+    });
+  }
 
   // Add user message
-  const userMsg = chatStore.addMessage('user', content, null, session, btwMeta);
+  const userMsg = chatStore.addMessage(
+    'user',
+    content,
+    null,
+    session,
+    Object.keys(userExtraMeta).length > 0 ? userExtraMeta : null
+  );
   if (!isBtw) {
     characterStore.updateLastChat(character.id);
     window.dispatchEvent(new CustomEvent('character-list-updated'));
@@ -3155,6 +3376,11 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
     systemContentPure += `\n\n[CURRENT MOOD STATUS]\n${statusStr}`;
   }
 
+  const resolvedDicePrompt = getResolvedDiceSystemPrompt(settings, character, userName);
+  if (resolvedDicePrompt) {
+    systemContentPure = systemContentPure ? `${resolvedDicePrompt}\n\n${systemContentPure}` : resolvedDicePrompt;
+  }
+
   const systemKey = `sys_${character.id}_${session.id}_${systemContentPure.length}`;
   let systemTokensObj = tokenCountCache.get(systemKey);
   if (systemTokensObj === undefined) {
@@ -3211,7 +3437,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   let pinnedTokens = 0;
   let pinnedTokensPrecise = true;
   for (const msg of pinnedMessages) {
-    const contentText = msg.role === 'user' ? (msg.translated_content || msg.content) : (msg.original_text || msg.content);
+    const contentText = getMessageTextForApi(msg);
     const msgKey = `msg_${msg.id}_${contentText.length}`;
     let tokenObj = tokenCountCache.get(msgKey);
     if (tokenObj === undefined) {
@@ -3263,7 +3489,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
     if (msg.role === 'system') continue;
     if (msg.role === 'assistant' && !msg.content) continue;
 
-    const contentText = msg.role === 'user' ? (msg.translated_content || msg.content) : (msg.original_text || msg.content);
+    const contentText = getMessageTextForApi(msg);
     const msgKey = `msg_${msg.id}_${contentText.length}`;
     messagesMeta.push({ msg, contentText, msgKey });
   }
@@ -3315,7 +3541,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
 
     // Insert pinned first 3 messages
     for (const msg of pinnedMessages) {
-      const contentText = msg.role === 'user' ? (msg.translated_content || msg.content) : (msg.original_text || msg.content);
+      const contentText = getMessageTextForApi(msg);
       msgs.push({ role: msg.role, content: contentText });
     }
 
@@ -3326,7 +3552,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
     }
 
     for (const msg of trimmed) {
-      const contentText = msg.role === 'user' ? (msg.translated_content || msg.content) : (msg.original_text || msg.content);
+      const contentText = getMessageTextForApi(msg);
       msgs.push({ role: msg.role, content: contentText });
     }
 
@@ -3364,7 +3590,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
 
   // 1. Add pinned messages (first KEEP_FIRST messages)
   for (const msg of pinnedMessages) {
-    const contentText = msg.role === 'user' ? (msg.translated_content || msg.content) : (msg.original_text || msg.content);
+    const contentText = getMessageTextForApi(msg);
     const cachedItem = tokenCountCache.get(`msg_${msg.id}_${contentText.length}`);
     const tokens = cachedItem ? cachedItem.value : 0;
     const msgIndex = session.messages.findIndex(m => m.id === msg.id);
@@ -3403,7 +3629,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
                      pinnedTokensPrecise &&
                      phiTokensPrecise &&
                      trimmedMessages.every(msg => {
-                       const contentText = msg.role === 'user' ? (msg.translated_content || msg.content) : (msg.original_text || msg.content);
+                       const contentText = getMessageTextForApi(msg);
                        const cachedItem = tokenCountCache.get(`msg_${msg.id}_${contentText.length}`);
                        return cachedItem ? cachedItem.precise : false;
                      }) &&
@@ -3613,6 +3839,12 @@ Before answering, you must use your internal monologue channel.
     systemContent += `\n\n[Chat Summary]\n${lines.join('\n\n')}`;
   }
 
+  // Prepend tool prompt (e.g. /dice <system-reminder> guidance) at the very beginning of the system prompt
+  const resolvedDicePrompt = getResolvedDiceSystemPrompt(settings, character, userName);
+  if (resolvedDicePrompt) {
+    systemContent = systemContent ? `${resolvedDicePrompt}\n\n${systemContent}` : resolvedDicePrompt;
+  }
+
   // Prepend <|think|> for Gemma 4 thinking models when reasoning effort is active and Google's thinking preset is enabled
   if (settings.gemma4_support && settings.gemma4_google_thinking_preset && settings.reasoning_effort && settings.reasoning_effort !== 'none') {
     systemContent = '<|think|>\n' + systemContent;
@@ -3682,7 +3914,7 @@ Before answering, you must use your internal monologue channel.
     if (msg.role === 'assistant') {
       messages.push(formatAssistantMsg(msg));
     } else {
-      const content = msg.translated_content || msg.content;
+      const content = msg.role === 'user' ? getMessageTextForApi(msg) : (msg.translated_content || msg.content);
       messages.push({ role: msg.role, content });
     }
   }
@@ -3738,7 +3970,7 @@ Before answering, you must use your internal monologue channel.
     if (msg.role === 'assistant') {
       messages.push(formatAssistantMsg(msg));
     } else {
-      const content = msg.translated_content || msg.content;
+      const content = msg.role === 'user' ? getMessageTextForApi(msg) : (msg.translated_content || msg.content);
       messages.push({ role: msg.role, content });
     }
   }
@@ -3919,19 +4151,19 @@ function appendMessage(msg, isStreaming = false, character = null) {
     </div>
   ` : '';
 
-  const btwBadgeHtml = isBtw
-    ? `<span class="btw-badge" title="One-off question — not added to chat prompt history">BTW · not in prompt</span>`
+  const diceRollHtml = (isUser && msg.dice_roll && msg.dice_roll.value != null)
+    ? `<div class="dice-roll-banner" title="Rolled 1–${clampDiceMaxSides(msg.dice_roll.maxSides)}">Dice rolled: ${Number.parseInt(msg.dice_roll.value, 10)}</div>`
     : '';
 
   el.innerHTML = `
     <div class="message-avatar">${avatarHtml}</div>
     <div class="message-body">
       <div class="message-content">
+        ${diceRollHtml}
         <div class="message-text">${contentHtml || (isStreaming ? '<span class="streaming-cursor"></span>' : '')}</div>
       </div>
       ${swipeHtml}
       <div class="message-meta">
-        ${btwBadgeHtml}
         <span class="message-time" data-timestamp="${msg.timestamp || ''}" data-custom-tooltip="${formatExactTime(msg.timestamp)}">${formatTime(msg.timestamp)}</span>
         <div class="message-actions">
           ${isBtw ? '' : `
@@ -4051,11 +4283,25 @@ function appendMessage(msg, isStreaming = false, character = null) {
 
   // Delete button
   el.querySelector('.btn-delete-msg')?.addEventListener('click', () => {
+    const btwGroup = el.closest('.btw-branch-group');
     chatStore.deleteMessage(msg.id);
     el.style.opacity = '0';
     el.style.transform = 'translateY(-10px)';
     el.style.transition = 'all 0.3s ease';
-    setTimeout(() => el.remove(), 300);
+    setTimeout(() => {
+      el.remove();
+      if (btwGroup && btwGroup.isConnected) {
+        const remaining = btwGroup.querySelectorAll('.message');
+        const toggleEl = btwGroup.previousElementSibling;
+        if (remaining.length === 0) {
+          if (toggleEl?.classList.contains('btw-collapse-toggle')) toggleEl.remove();
+          btwGroup.remove();
+        } else if (toggleEl?.classList.contains('btw-collapse-toggle')) {
+          const qCount = btwGroup.querySelectorAll('.message.user').length || Math.max(1, Math.ceil(remaining.length / 2));
+          toggleEl.textContent = formatBtwCollapseText(qCount, !btwGroup.classList.contains('is-collapsed'));
+        }
+      }
+    }, 300);
     chatStore.saveCurrentSession();
     updateRegenerateVisibility();
     updateContinueVisibility();
@@ -4880,6 +5126,12 @@ async function triggerAssistantGeneration() {
   setChatActionState('stop');
 
   // Build messages
+  collapseTrailingBtwElements(messagesContainer, {
+    btwSelector: '.message.btw-message',
+    toggleClass: 'btw-collapse-toggle',
+    groupClass: 'btw-branch-group',
+    userSelector: '.message.user',
+  });
   const apiMessages = await buildApiMessages(character, session);
 
   // Add placeholder
@@ -6906,16 +7158,21 @@ function getContextSignature(character, session, settings) {
     systemContentPure += `\n\n[CURRENT MOOD STATUS]\n${statusStr}`;
   }
 
+  const resolvedDicePrompt = getResolvedDiceSystemPrompt(settings, character, userName);
+  if (resolvedDicePrompt) {
+    systemContentPure = systemContentPure ? `${resolvedDicePrompt}\n\n${systemContentPure}` : resolvedDicePrompt;
+  }
+
   // Use summaryChunks total text length as part of signature
   const chunksText = (session.summaryChunks || []).map(c => c.text).join('');
 
   const messagesToCount = (session.messages || []).filter(m => !m.isBtw);
   const msgsSig = messagesToCount.map(m => {
-    const contentText = m.role === 'user' ? (m.translated_content || m.content) : (m.original_text || m.content);
+    const contentText = getMessageTextForApi(m);
     return `${m.id}:${contentText ? contentText.length : 0}`;
   }).join(',');
 
-  return `${charText.length}_${memoryText.length}_${systemContentPure.length}_${chunksText.length}_[${msgsSig}]_${settings.max_tokens || 2048}`;
+  return `${charText.length}_${memoryText.length}_${systemContentPure.length}_${resolvedDicePrompt}_${chunksText.length}_[${msgsSig}]_${settings.max_tokens || 2048}`;
 }
 
 export async function updateContextIndicator(debounce = false, forceRecalculate = false) {
