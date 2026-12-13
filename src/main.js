@@ -23,6 +23,7 @@ import { initGroupChatPanel } from './components/group-chat-panel.js';
 import { initGroupChatView } from './components/group-chat-view.js';
 import { groupChatStore } from './services/group-chat-store.js';
 import { initGameView } from './components/game-view.js';
+import { gameStore } from './services/game-store.js';
 import { initGenAIMemoriesMgr } from './components/genai-memories-mgr.js';
 import { initSmartContextMgr } from './components/genai-smart-context-mgr.js';
 import { initGenAISkillsMgr } from './components/genai-skills-mgr.js';
@@ -56,14 +57,18 @@ async function init() {
   }
 
   window.addEventListener('local-sync-applied', async () => {
-    console.log('[Sync] Local sync applied. Reloading settings and GenAI memories...');
+    console.log('[Sync] Local sync applied. Reloading settings, GenAI memories, lorebooks, and stores...');
     await settingsStore.load();
     await genaiMemoryStore.load();
-    await lorebookStore.load();
+    await lorebookStore.load(true);
+    await gameStore.load().catch(() => {});
+    await groupChatStore.loadGroups().catch(() => {});
+    await cowriterStore.load().catch(() => {});
     applyGlobalSettingsStyles();
     if (window.updateUserNameDisplay) window.updateUserNameDisplay();
     if (window.refreshGenAIThinkingEffortUI) window.refreshGenAIThinkingEffortUI();
     if (window.syncLorebookIndicators) window.syncLorebookIndicators();
+    if (window.renderChatLorebooksList) window.renderChatLorebooksList();
   });
 
   // Load settings first

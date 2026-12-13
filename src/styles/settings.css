@@ -1692,21 +1692,31 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   }
 }
 
-/* ─── KoboldCpp URL & Test Connection Row ────────────────────────── */
+/* ─── KoboldCpp URL & Context Limit Input Rows ────────────────────── */
 
-.api-url-input-group {
+.api-url-input-group,
+.context-limit-input-group {
   display: flex;
   align-items: stretch;
   gap: var(--space-2);
   width: 100%;
 }
 
-.api-url-input-group input {
+.api-url-input-group input,
+.context-limit-input-group input {
   flex: 1;
   min-width: 0;
 }
 
-.btn-test-conn {
+.context-limit-input-group input:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-secondary);
+}
+
+.btn-test-conn,
+.btn-auto-context {
   white-space: nowrap;
   flex-shrink: 0;
   padding: 0 16px;
@@ -1723,14 +1733,22 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   transition: all var(--transition-fast);
 }
 
-.btn-test-conn:hover {
+.btn-test-conn:hover,
+.btn-auto-context:hover {
   background: var(--bg-hover);
   border-color: rgba(255, 255, 255, 0.2);
 }
 
-.btn-test-conn:disabled {
+.btn-test-conn:disabled,
+.btn-auto-context:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+.btn-auto-context.active {
+  background: var(--accent-primary-glow, rgba(99, 102, 241, 0.18));
+  border-color: var(--accent-primary);
+  color: var(--text-accent, var(--accent-primary));
 }
 
 #group-api-url .connection-result {

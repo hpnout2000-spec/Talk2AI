@@ -673,13 +673,24 @@ export function initAdvancedSettings() {
     });
   }
 
+  const updateDiceRangeUI = (sides) => {
+    const clamped = clampDiceMaxSides(sides);
+    if (diceMaxSidesRange) {
+      diceMaxSidesRange.value = String(clamped);
+      const min = parseFloat(diceMaxSidesRange.min) || 2;
+      const max = parseFloat(diceMaxSidesRange.max) || 20;
+      const pct = ((clamped - min) / (max - min)) * 100;
+      diceMaxSidesRange.style.setProperty('--range-fill', `${pct}%`);
+    }
+    if (diceMaxSidesValueLabel) {
+      diceMaxSidesValueLabel.textContent = `1 – ${clamped}`;
+    }
+  };
+
   // Tool prompts (/dice) controls
   if (diceMaxSidesRange) {
     diceMaxSidesRange.addEventListener('input', () => {
-      const sides = clampDiceMaxSides(diceMaxSidesRange.value);
-      if (diceMaxSidesValueLabel) {
-        diceMaxSidesValueLabel.textContent = `1 – ${sides}`;
-      }
+      updateDiceRangeUI(diceMaxSidesRange.value);
     });
   }
 
@@ -692,12 +703,7 @@ export function initAdvancedSettings() {
       if (dicePromptEnabledToggle) {
         dicePromptEnabledToggle.checked = true;
       }
-      if (diceMaxSidesRange) {
-        diceMaxSidesRange.value = '20';
-      }
-      if (diceMaxSidesValueLabel) {
-        diceMaxSidesValueLabel.textContent = '1 – 20';
-      }
+      updateDiceRangeUI(20);
       showToast('Default dice prompt restored');
     });
   }
@@ -852,6 +858,10 @@ function loadSettingsToUI() {
   const diceMaxSides = clampDiceMaxSides(currentSettings.dice_max_sides);
   if (diceMaxSidesRange) {
     diceMaxSidesRange.value = String(diceMaxSides);
+    const min = parseFloat(diceMaxSidesRange.min) || 2;
+    const max = parseFloat(diceMaxSidesRange.max) || 20;
+    const pct = ((diceMaxSides - min) / (max - min)) * 100;
+    diceMaxSidesRange.style.setProperty('--range-fill', `${pct}%`);
   }
   if (diceMaxSidesValueLabel) {
     diceMaxSidesValueLabel.textContent = `1 – ${diceMaxSides}`;
@@ -3032,8 +3042,8 @@ async function handleImportPresetFile(file) {
           }
         }
 
-        // Set context limit (prompt_token_limit) if present in preset
-        if (d.max_length !== undefined && parseInt(d.max_length) > 0) {
+        // Set context limit (prompt_token_limit) if present in preset (unless Auto mode is enabled)
+        if (!settingsStore.get().auto_prompt_token_limit && d.max_length !== undefined && parseInt(d.max_length) > 0) {
           const maxLen = parseInt(d.max_length);
           currentSettings.prompt_token_limit = maxLen;
           const promptLimitEl = document.getElementById('setting-prompt-token-limit');

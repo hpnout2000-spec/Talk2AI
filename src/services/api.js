@@ -337,6 +337,10 @@ export const api = {
   async checkConnection() {
     const settings = settingsStore.get();
     try {
+      if (localSyncService.isClientMode) {
+        await localSyncService.relayRequest('/v1/models', { method: 'GET', timeoutSecs: 5 });
+        return true;
+      }
       const resp = await fetch(`${settings.api_url}/v1/models`, {
         method: 'GET',
         signal: AbortSignal.timeout(5000),
@@ -353,6 +357,11 @@ export const api = {
   async getModel() {
     const settings = settingsStore.get();
     try {
+      if (localSyncService.isClientMode) {
+        const text = await localSyncService.relayRequest('/v1/models', { method: 'GET', timeoutSecs: 5 });
+        const data = JSON.parse(text);
+        return data.data?.[0]?.id || 'unknown';
+      }
       const resp = await fetch(`${settings.api_url}/v1/models`);
       if (resp.ok) {
         const data = await resp.json();
@@ -770,7 +779,7 @@ export const api = {
 
         const endpointPath = completionMode === 'text_completion' ? '/v1/completions' : '/v1/chat/completions';
         const effectiveUrl = localSyncService.isClientMode
-          ? localSyncService.getRelayUrl()
+          ? localSyncService.getRelayUrl(endpointPath)
           : `${settings.api_url}${endpointPath}`;
 
         if (localSyncService.isClientMode) {
@@ -1569,17 +1578,26 @@ Focus ONLY on what is known or can be directly inferred from the history. Keep t
 
     // 1. Try KoboldCpp's native tokencount
     try {
-      const resp = await fetch(`${baseUrl}/api/extra/tokencount`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: text }),
-        signal: fetchSignal,
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (typeof data.value === 'number') {
-          return { value: data.value, precise: true };
-        }
+      let data = null;
+      if (localSyncService.isClientMode) {
+        const respText = await localSyncService.relayRequest('/api/extra/tokencount', {
+          method: 'POST',
+          body: { prompt: text },
+          stripV1: true,
+          timeoutSecs: 2,
+        });
+        data = JSON.parse(respText);
+      } else {
+        const resp = await fetch(`${baseUrl}/api/extra/tokencount`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: text }),
+          signal: fetchSignal,
+        });
+        if (resp.ok) data = await resp.json();
+      }
+      if (data && typeof data.value === 'number') {
+        return { value: data.value, precise: true };
       }
     } catch (e) {
       // Fail silently and try next endpoint
@@ -1587,17 +1605,26 @@ Focus ONLY on what is known or can be directly inferred from the history. Keep t
 
     // 2. Try llama.cpp's native tokenize
     try {
-      const resp = await fetch(`${baseUrl}/tokenize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: text }),
-        signal: fetchSignal,
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.tokens && Array.isArray(data.tokens)) {
-          return { value: data.tokens.length, precise: true };
-        }
+      let data = null;
+      if (localSyncService.isClientMode) {
+        const respText = await localSyncService.relayRequest('/tokenize', {
+          method: 'POST',
+          body: { content: text },
+          stripV1: true,
+          timeoutSecs: 2,
+        });
+        data = JSON.parse(respText);
+      } else {
+        const resp = await fetch(`${baseUrl}/tokenize`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: text }),
+          signal: fetchSignal,
+        });
+        if (resp.ok) data = await resp.json();
+      }
+      if (data && data.tokens && Array.isArray(data.tokens)) {
+        return { value: data.tokens.length, precise: true };
       }
     } catch (e) {
       // Fail silently and use fallback
@@ -1671,52 +1698,133 @@ Focus ONLY on what is known or can be directly inferred from the history. Keep t
   },
 
   /**
-   * Fetch current max context length configured in KoboldCpp or llama.cpp properties
+   * Detect max context length directly from KoboldCpp, Basalt, or llama.cpp server.
+   * Returns null if the server is unreachable or does not expose a context length.
+   * @param {string|null} customUrl
+   * @returns {Promise<number|null>}
+   */
+  async detectMaxContextLength(customUrl = null) {
+    const settings = settingsStore.get();
+    let baseUrl = (customUrl || settings.api_url || 'http://localhost:5001').trim();
+    baseUrl = baseUrl.replace(/\/v1\/?$/, '').replace(/\/+$/, '');
+
+    const pickPositiveNumber = (...candidates) => {
+      for (const val of candidates) {
+        if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+          return val;
+        }
+      }
+      return null;
+    };
+
+    const fetchJson = async (endpointPath) => {
+      if (localSyncService.isClientMode && !customUrl) {
+        const respText = await localSyncService.relayRequest(endpointPath, {
+          method: 'GET',
+          stripV1: true,
+          timeoutSecs: 3,
+        });
+        return JSON.parse(respText);
+      }
+      const resp = await fetch(`${baseUrl}${endpointPath}`, {
+        method: 'GET',
+        signal: AbortSignal.timeout(3000),
+      });
+      return resp.ok ? await resp.json() : null;
+    };
+
+    // 1. Try Basalt /v1/status endpoint (CORS-enabled)
+    try {
+      const data = await fetchJson('/v1/status');
+      if (data) {
+        const ctx = pickPositiveNumber(
+          data.context?.elastic_kv_ceiling,
+          data.context?.native,
+          data.context?.max_positions,
+          data.cache_max_tokens,
+          data.models?.[0]?.context_length,
+          data.models?.[0]?.meta?.n_ctx
+        );
+        if (ctx !== null) return ctx;
+      }
+    } catch (e) {
+      // Fail silently
+    }
+
+    // 2. Try OpenAI-compatible /v1/models endpoint (Basalt, llama.cpp, etc. — CORS-enabled)
+    try {
+      const data = await fetchJson('/v1/models');
+      if (data) {
+        const firstData = Array.isArray(data.data) ? data.data[0] : null;
+        const firstModel = Array.isArray(data.models) ? data.models[0] : null;
+        const ctx = pickPositiveNumber(
+          firstData?.context_length,
+          firstData?.meta?.n_ctx,
+          firstData?.max_context_length,
+          firstModel?.context_length,
+          firstModel?.meta?.n_ctx
+        );
+        if (ctx !== null) return ctx;
+      }
+    } catch (e) {
+      // Fail silently
+    }
+
+    // 3. Try unified /props endpoint (KoboldCpp, Basalt, llama-server)
+    try {
+      const data = await fetchJson('/props');
+      if (data) {
+        const ctx = pickPositiveNumber(
+          data.default_generation_settings?.n_ctx,
+          data.n_ctx
+        );
+        if (ctx !== null) return ctx;
+      }
+    } catch (e) {
+      // Fail silently
+    }
+
+    // 4. Try KoboldCpp true allocated max context endpoint
+    try {
+      const data = await fetchJson('/api/extra/true_max_context_length');
+      if (data) {
+        const ctx = pickPositiveNumber(data.value);
+        if (ctx !== null) return ctx;
+      }
+    } catch (e) {
+      // Fail silently
+    }
+
+    // 5. Try KoboldCpp public config max context endpoint
+    try {
+      const data = await fetchJson('/api/v1/config/max_context_length');
+      if (data) {
+        const ctx = pickPositiveNumber(data.value);
+        if (ctx !== null) return ctx;
+      }
+    } catch (e) {
+      // Fail silently
+    }
+
+    return null;
+  },
+
+  /**
+   * Fetch current max context length configured in KoboldCpp, Basalt, or llama.cpp
    * @returns {Promise<number>}
    */
   async getMaxContextLength() {
     const settings = settingsStore.get();
-    
+
     // Safety check: if currently generating, do not request config settings from the LLM backend
     // to avoid overloading/crashing KoboldCpp. Use local settings fallback.
     if (appState.isGenerating || (llmQueue && llmQueue.currentActive)) {
       return settings.prompt_token_limit || 4096;
     }
-    
-    // Extract base URL (remove trailing /v1 or /v1/)
-    let baseUrl = settings.api_url || 'http://localhost:5001';
-    baseUrl = baseUrl.replace(/\/v1\/?$/, '');
 
-    // 1. Try KoboldCpp config endpoint
-    try {
-      const resp = await fetch(`${baseUrl}/api/v1/config/max_context_length`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(3000),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (typeof data.value === 'number') {
-          return data.value;
-        }
-      }
-    } catch (e) {
-      // Fail silently
-    }
-
-    // 2. Try llama.cpp props endpoint
-    try {
-      const resp = await fetch(`${baseUrl}/props`, {
-        method: 'GET',
-        signal: AbortSignal.timeout(3000),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.default_generation_settings && typeof data.default_generation_settings.n_ctx === 'number') {
-          return data.default_generation_settings.n_ctx;
-        }
-      }
-    } catch (e) {
-      // Fail silently
+    const detected = await this.detectMaxContextLength();
+    if (detected !== null) {
+      return detected;
     }
 
     return settings.prompt_token_limit || 4096;

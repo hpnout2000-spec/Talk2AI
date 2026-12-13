@@ -308,6 +308,7 @@ const DEFAULTS = {
   context_templates: DEFAULT_CONTEXT_TEMPLATES,
   max_tokens: 2048,
   prompt_token_limit: 4096,
+  auto_prompt_token_limit: false,
   temperature: 0.7,
   top_p: 0.9,
   top_k: 40,

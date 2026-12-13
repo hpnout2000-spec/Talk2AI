@@ -1331,8 +1331,7 @@ export function initChat() {
       return;
     }
     const activeSessionId = (typeof chatStore !== 'undefined' && chatStore.getCurrentSession()) ? chatStore.getCurrentSession().id : 'default';
-    const savedState = await idbGet(`llmchat_active_lorebooks_${activeSessionId}`);
-    const activeState = savedState ? JSON.parse(savedState) : {};
+    const activeState = await lorebookStore.getActiveLorebooksForSession(activeSessionId);
     
     favBooks.forEach(book => {
       const isActive = !!activeState[book.id];
@@ -1357,9 +1356,9 @@ export function initChat() {
         const newState = !isActive;
         activeState[book.id] = newState;
         try {
-          await idbSet(`llmchat_active_lorebooks_${activeSessionId}`, JSON.stringify(activeState));
+          await lorebookStore.setActiveLorebookForSession(activeSessionId, book.id, newState);
         } catch (e) {
-          console.warn("Could not save active lorebooks to IndexedDB", e);
+          console.warn("Could not save active lorebooks", e);
         }
         window.renderChatLorebooksList();
         window.syncLorebookIndicators();
@@ -1375,8 +1374,9 @@ export function initChat() {
     
     const allBooks = typeof lorebookStore !== 'undefined' ? lorebookStore.getAll() : [];
     const activeSessionId = (typeof chatStore !== 'undefined' && chatStore.getCurrentSession()) ? chatStore.getCurrentSession().id : 'default';
-    const savedState = await idbGet(`llmchat_active_lorebooks_${activeSessionId}`);
-    const activeState = savedState ? JSON.parse(savedState) : {};
+    const activeState = typeof lorebookStore !== 'undefined'
+      ? await lorebookStore.getActiveLorebooksForSession(activeSessionId)
+      : {};
     
     container.innerHTML = '';
     

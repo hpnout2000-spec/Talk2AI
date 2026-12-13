@@ -2572,7 +2572,10 @@
             </div>
             <div class="form-group">
               <label for="setting-prompt-token-limit">Prompt Token Limit</label>
-              <input type="number" id="setting-prompt-token-limit" placeholder="4096" />
+              <div class="context-limit-input-group">
+                <input type="number" id="setting-prompt-token-limit" placeholder="4096" />
+                <button id="btn-auto-context" type="button" class="btn-secondary btn-auto-context" title="Automatically detect max context from server" aria-pressed="false">Auto</button>
+              </div>
             </div>
 
             <!-- Model Selector Button & Dropdown -->

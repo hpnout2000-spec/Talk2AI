@@ -2,10 +2,18 @@ import { lorebookStore } from '../services/lorebook-store.js';
 
 let currentBookId = null;
 let currentRenderedBook = null;
+let syncListenerBound = false;
 
 // Ensure this runs when the modal is opened
 export function initLorebookButtons() {
   bindGlobalSettings();
+  if (!syncListenerBound) {
+    syncListenerBound = true;
+    window.addEventListener('local-sync-applied', () => {
+      bindGlobalSettings();
+      renderLorebookEditorList();
+    });
+  }
   const btnNew = document.getElementById('btn-lorebook-new');
   const btnImport = document.getElementById('btn-lorebook-import');
   

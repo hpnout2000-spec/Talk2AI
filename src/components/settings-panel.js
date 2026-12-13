@@ -238,6 +238,12 @@ export function initSettingsPanel() {
     btnTestConnection.addEventListener('click', testConnection);
   }
 
+  // Auto-detect max context button
+  const btnAutoContext = document.getElementById('btn-auto-context');
+  if (btnAutoContext) {
+    btnAutoContext.addEventListener('click', toggleAutoMaxContext);
+  }
+
   const gemmaSupportEl = document.getElementById('setting-gemma4-support');
   if (gemmaSupportEl) {
     gemmaSupportEl.addEventListener('change', updateGemmaSubsettingsState);
@@ -1295,6 +1301,10 @@ function loadSettingsToUI() {
 
   const promptTokenLimitInput = document.getElementById('setting-prompt-token-limit');
   if (promptTokenLimitInput) promptTokenLimitInput.value = settings.prompt_token_limit;
+  applyAutoContextUI(!!settings.auto_prompt_token_limit);
+  if (settings.auto_prompt_token_limit) {
+    refreshAutoMaxContext(settings.api_url, true);
+  }
   
   setRangeValue('setting-font-size', 'font-size-value', settings.font_size);
 
@@ -1454,6 +1464,7 @@ async function saveSettings() {
     api_url: getVal('setting-api-url') || current.api_url,
     apininjas_key: getVal('setting-apininjas-key'),
     prompt_token_limit: parseInt(getVal('setting-prompt-token-limit')) || current.prompt_token_limit,
+    auto_prompt_token_limit: document.getElementById('btn-auto-context')?.classList.contains('active') ?? !!current.auto_prompt_token_limit,
     memory_enabled: getChecked('setting-memory'),
     auto_naming_enabled: getChecked('setting-auto-naming'),
     continuous_auto_naming_enabled: getChecked('setting-continuous-auto-naming'),
@@ -1566,6 +1577,9 @@ async function testConnection() {
       const model = await api.getModel();
       resultEl.className = 'connection-result success';
       resultEl.textContent = `✓ Connected${model ? ` — Model: ${model}` : ''}`;
+      if (document.getElementById('btn-auto-context')?.classList.contains('active')) {
+        refreshAutoMaxContext(url || origSettings.api_url, true);
+      }
     } else {
       resultEl.className = 'connection-result error';
       resultEl.textContent = '✗ Could not connect to server';
@@ -1580,6 +1594,77 @@ async function testConnection() {
   btn.textContent = 'Test Connection';
   btn.disabled = false;
   if (groupEl) groupEl.appendChild(resultEl);
+}
+
+function applyAutoContextUI(isAuto) {
+  const input = document.getElementById('setting-prompt-token-limit');
+  const btn = document.getElementById('btn-auto-context');
+  if (input) {
+    input.disabled = !!isAuto;
+  }
+  if (btn) {
+    btn.classList.toggle('active', !!isAuto);
+    btn.setAttribute('aria-pressed', isAuto ? 'true' : 'false');
+  }
+}
+
+async function refreshAutoMaxContext(customUrl = null, silent = false) {
+  const input = document.getElementById('setting-prompt-token-limit');
+  const btn = document.getElementById('btn-auto-context');
+  const urlInput = document.getElementById('setting-api-url');
+  const targetUrl = (customUrl ?? urlInput?.value ?? settingsStore.get().api_url).trim();
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '...';
+  }
+
+  try {
+    const detected = await api.detectMaxContextLength(targetUrl);
+    if (typeof detected === 'number' && detected > 0) {
+      // Only apply if auto mode is still active
+      if (!btn || btn.classList.contains('active')) {
+        if (input) input.value = detected;
+        if (!silent) {
+          showToast(`Max context detected: ${detected}`, 'success');
+        }
+      }
+      return detected;
+    }
+
+    if (!silent) {
+      applyAutoContextUI(false);
+      showToast('Could not detect max context from server', 'error');
+    }
+    return null;
+  } catch (err) {
+    if (!silent) {
+      applyAutoContextUI(false);
+      showToast(`Error detecting context: ${err.message}`, 'error');
+    }
+    return null;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Auto';
+    }
+  }
+}
+
+async function toggleAutoMaxContext() {
+  const btn = document.getElementById('btn-auto-context');
+  const input = document.getElementById('setting-prompt-token-limit');
+  if (!btn) return;
+
+  const isCurrentlyAuto = btn.classList.contains('active');
+  if (isCurrentlyAuto) {
+    applyAutoContextUI(false);
+    if (input) input.focus();
+    return;
+  }
+
+  applyAutoContextUI(true);
+  await refreshAutoMaxContext(null, false);
 }
 
 /* â”€â”€â”€ Custom Vibe Dropdown Logic â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€ */

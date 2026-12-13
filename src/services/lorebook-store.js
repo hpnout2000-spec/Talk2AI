@@ -47,7 +47,23 @@ export async function idbSet(key, val) {
   });
 }
 
+async function idbGetKeysWithPrefix(prefix) {
+  try {
+    const db = await getDB();
+    return new Promise((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAllKeys();
+      req.onsuccess = () => resolve((req.result || []).filter(k => typeof k === 'string' && k.startsWith(prefix)));
+      req.onerror = () => resolve([]);
+    });
+  } catch {
+    return [];
+  }
+}
+
 let lorebooks = [];
+let activeLorebooksMap = {};
 let lorebookSettings = {
   scanDepth: 50,
   contextPercent: 25,
@@ -65,11 +81,12 @@ let lorebookSettings = {
 };
 
 async function invokeTauri(cmd, args = {}) {
-  // Optional local sync for client mode if we implement it later
-  // if (localSyncService.isClientMode) {
-  //   if (cmd === 'save_lorebook') localSyncService.pushLorebookToHost(JSON.parse(args.data));
-  //   else if (cmd === 'delete_lorebook') localSyncService.deleteLorebookOnHost(args.id);
-  // }
+  if (localSyncService.isClientMode) {
+    if (cmd === 'save_lorebook') localSyncService.pushLorebookToHost(JSON.parse(args.data));
+    else if (cmd === 'delete_lorebook') localSyncService.deleteLorebookOnHost(args.id);
+    else if (cmd === 'save_lorebook_settings') localSyncService.pushLorebookSettingsToHost(args.data);
+    else if (cmd === 'save_active_lorebooks') localSyncService.pushActiveLorebooksToHost(args.data);
+  }
 
   if (window.__TAURI_INTERNALS__) {
     return await window.__TAURI_INTERNALS__.invoke(cmd, args);
@@ -78,7 +95,7 @@ async function invokeTauri(cmd, args = {}) {
 }
 
 export const lorebookStore = {
-  async load() {
+  async load(preferTauri = false) {
     let parsedTauri = [];
     let parsedLocal = [];
 
@@ -95,13 +112,29 @@ export const lorebookStore = {
       console.warn('Tauri load lorebooks failed:', e);
     }
 
+    // Load lorebook settings (Tauri + IDB)
+    let tauriSettings = null;
     try {
-      let savedSettings = await idbGet('llmchat_lorebook_settings');
-      if (savedSettings) {
-        lorebookSettings = { ...lorebookSettings, ...JSON.parse(savedSettings) };
-      }
+      const rawSettings = await invokeTauri('load_lorebook_settings');
+      if (rawSettings) tauriSettings = JSON.parse(rawSettings);
+    } catch { /* ignore */ }
+
+    let idbSettings = null;
+    try {
+      const savedSettings = await idbGet('llmchat_lorebook_settings');
+      if (savedSettings) idbSettings = JSON.parse(savedSettings);
     } catch (e) {
       console.warn('Local load lorebook settings failed:', e);
+    }
+
+    if (tauriSettings && (preferTauri || !idbSettings)) {
+      lorebookSettings = { ...lorebookSettings, ...tauriSettings };
+      try { await idbSet('llmchat_lorebook_settings', JSON.stringify(lorebookSettings)); } catch {}
+    } else if (idbSettings) {
+      lorebookSettings = { ...lorebookSettings, ...idbSettings };
+      if (!tauriSettings && window.__TAURI_INTERNALS__ && !localSyncService.isClientMode) {
+        window.__TAURI_INTERNALS__.invoke('save_lorebook_settings', { data: JSON.stringify(lorebookSettings) }).catch(() => {});
+      }
     }
 
     // Try IndexedDB (with LocalStorage fallback/migration)
@@ -125,13 +158,110 @@ export const lorebookStore = {
       console.warn('Local load lorebooks failed:', e);
     }
 
-    // Merge: Tauri wins if duplicate IDs exist, but we keep local if only in local
+    // Merge: pick newest updated_at; Tauri wins on tie or preferTauri
     const mergedMap = new Map();
     parsedLocal.forEach(l => mergedMap.set(l.id, l));
-    parsedTauri.forEach(l => mergedMap.set(l.id, l));
+    parsedTauri.forEach(l => {
+      if (preferTauri || !mergedMap.has(l.id)) {
+        mergedMap.set(l.id, l);
+      } else {
+        const localBook = mergedMap.get(l.id);
+        const tauriTime = new Date(l.updated_at || l.created_at || 0).getTime();
+        const localTime = new Date(localBook.updated_at || localBook.created_at || 0).getTime();
+        if (tauriTime >= localTime) {
+          mergedMap.set(l.id, l);
+        }
+      }
+    });
 
     lorebooks = Array.from(mergedMap.values());
+
+    // Migrate pre-existing local-only lorebooks on Host to Tauri disk so sync bundle includes them
+    if (window.__TAURI_INTERNALS__ && !localSyncService.isClientMode) {
+      const tauriIds = new Set(parsedTauri.map(l => l.id));
+      for (const l of lorebooks) {
+        if (!tauriIds.has(l.id)) {
+          window.__TAURI_INTERNALS__.invoke('save_lorebook', { data: JSON.stringify(l) }).catch(() => {});
+        }
+      }
+    }
+
+    try {
+      await idbSet('llmchat_lorebooks', JSON.stringify(lorebooks));
+    } catch {}
+
+    // Load & sync active lorebooks map per session
+    await this.loadActiveLorebooksMap(preferTauri);
+
     return lorebooks;
+  },
+
+  async loadActiveLorebooksMap(preferTauri = false) {
+    let tauriMap = {};
+    try {
+      const raw = await invokeTauri('load_active_lorebooks');
+      if (raw) tauriMap = JSON.parse(raw) || {};
+    } catch { /* ignore */ }
+
+    const merged = { ...tauriMap };
+    const prefix = 'llmchat_active_lorebooks_';
+    const idbKeys = await idbGetKeysWithPrefix(prefix);
+    let migratedFromIdb = false;
+
+    for (const key of idbKeys) {
+      const sessionId = key.slice(prefix.length);
+      if (!sessionId) continue;
+      if (!merged[sessionId]) {
+        try {
+          const val = await idbGet(key);
+          if (val) {
+            merged[sessionId] = typeof val === 'string' ? JSON.parse(val) : val;
+            migratedFromIdb = true;
+          }
+        } catch { /* ignore */ }
+      }
+    }
+
+    activeLorebooksMap = merged;
+
+    // Sync Tauri entries down into IDB so direct idbGet readers see host state
+    for (const [sessionId, state] of Object.entries(tauriMap)) {
+      if (preferTauri || !idbKeys.includes(`${prefix}${sessionId}`)) {
+        try { await idbSet(`${prefix}${sessionId}`, JSON.stringify(state)); } catch {}
+      }
+    }
+
+    if (migratedFromIdb && window.__TAURI_INTERNALS__ && !localSyncService.isClientMode) {
+      window.__TAURI_INTERNALS__.invoke('save_active_lorebooks', { data: JSON.stringify(activeLorebooksMap) }).catch(() => {});
+    }
+
+    return activeLorebooksMap;
+  },
+
+  async getActiveLorebooksForSession(sessionId) {
+    const sid = sessionId || 'default';
+    if (activeLorebooksMap[sid]) return { ...activeLorebooksMap[sid] };
+    try {
+      const saved = await idbGet(`llmchat_active_lorebooks_${sid}`);
+      if (saved) return JSON.parse(saved);
+    } catch { /* ignore */ }
+    return {};
+  },
+
+  async setActiveLorebookForSession(sessionId, bookId, isActive) {
+    const sid = sessionId || 'default';
+    const current = await this.getActiveLorebooksForSession(sid);
+    current[bookId] = !!isActive;
+    activeLorebooksMap[sid] = current;
+    try {
+      await idbSet(`llmchat_active_lorebooks_${sid}`, JSON.stringify(current));
+    } catch (e) {
+      console.warn('Could not save active lorebooks to IndexedDB', e);
+    }
+    try {
+      await invokeTauri('save_active_lorebooks', { data: JSON.stringify(activeLorebooksMap) });
+    } catch { /* ignore */ }
+    return current;
   },
 
   getSettings() {
@@ -140,10 +270,16 @@ export const lorebookStore = {
 
   async saveSettings(settings) {
     lorebookSettings = { ...lorebookSettings, ...settings };
+    const serialized = JSON.stringify(lorebookSettings);
     try {
-      await idbSet('llmchat_lorebook_settings', JSON.stringify(lorebookSettings));
+      await idbSet('llmchat_lorebook_settings', serialized);
     } catch (e) {
       console.warn('IndexedDB save lorebook settings failed:', e);
+    }
+    try {
+      await invokeTauri('save_lorebook_settings', { data: serialized });
+    } catch (e) {
+      console.warn('Tauri save lorebook settings failed:', e);
     }
   },
 

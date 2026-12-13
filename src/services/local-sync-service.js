@@ -151,8 +151,22 @@ class LocalSyncService {
   }
 
   /** Returns the relay URL to use instead of api_url/v1/chat/completions */
-  getRelayUrl() {
-    return `${this.hostBaseUrl}/relay?key=${encodeURIComponent(this.hostKey)}`;
+  getRelayUrl(path = '/v1/chat/completions', stripV1 = false) {
+    const base = `${this.hostBaseUrl}/relay?key=${encodeURIComponent(this.hostKey)}&path=${encodeURIComponent(path)}`;
+    return stripV1 ? `${base}&strip_v1=1` : base;
+  }
+
+  /** Forward a non-streaming HTTP request through the host relay */
+  async relayRequest(path, { method = 'GET', body = null, stripV1 = false, timeoutSecs = 5 } = {}) {
+    const invoke = window.__TAURI_INTERNALS__?.invoke;
+    if (!invoke) throw new Error('Tauri not available');
+    return await invoke('client_http_request', {
+      method,
+      url: this.getRelayUrl(path, stripV1),
+      body: body == null ? null : (typeof body === 'string' ? body : JSON.stringify(body)),
+      headers: this.getSyncHeaders(),
+      timeoutSecs,
+    });
   }
 
   // ────────────────────────────────────────────────────────────────────
@@ -219,6 +233,42 @@ class LocalSyncService {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ data: memoriesData }),
+    });
+  }
+
+  pushLorebookToHost(lorebookData) {
+    if (!this.isClientMode) return;
+    this._pushWithRetry(`${this.hostBaseUrl}/push/lorebook?key=${encodeURIComponent(this.hostKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(lorebookData),
+    });
+  }
+
+  deleteLorebookOnHost(lorebookId) {
+    if (!this.isClientMode) return;
+    this._pushWithRetry(`${this.hostBaseUrl}/push/lorebook?key=${encodeURIComponent(this.hostKey)}`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: lorebookId }),
+    });
+  }
+
+  pushLorebookSettingsToHost(settingsData) {
+    if (!this.isClientMode) return;
+    this._pushWithRetry(`${this.hostBaseUrl}/push/lorebook_settings?key=${encodeURIComponent(this.hostKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: typeof settingsData === 'string' ? settingsData : JSON.stringify(settingsData) }),
+    });
+  }
+
+  pushActiveLorebooksToHost(activeMap) {
+    if (!this.isClientMode) return;
+    this._pushWithRetry(`${this.hostBaseUrl}/push/active_lorebooks?key=${encodeURIComponent(this.hostKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data: typeof activeMap === 'string' ? activeMap : JSON.stringify(activeMap) }),
     });
   }
 
@@ -330,7 +380,7 @@ class LocalSyncService {
     if (bundle.memories && typeof bundle.memories === 'object') {
       for (const [charId, memoryData] of Object.entries(bundle.memories)) {
         try {
-          await invoke('save_memory', { character_id: charId, data: JSON.stringify(memoryData) });
+          await invoke('save_memory', { characterId: charId, data: JSON.stringify(memoryData) });
         } catch { /* ignore */ }
       }
     }
@@ -358,7 +408,7 @@ class LocalSyncService {
     if (bundle.group_chats && typeof bundle.group_chats === 'object') {
       for (const [groupId, groupSession] of Object.entries(bundle.group_chats)) {
         try {
-          await invoke('save_group_sessions', { group_id: groupId, data: JSON.stringify(groupSession) });
+          await invoke('save_group_sessions', { groupId, data: JSON.stringify(groupSession) });
         } catch { /* ignore */ }
       }
     }
@@ -385,6 +435,25 @@ class LocalSyncService {
     if (bundle.genai_memories) {
       try {
         await invoke('save_genai_memories', { data: JSON.stringify(bundle.genai_memories) });
+      } catch { /* ignore */ }
+    }
+
+    // 12. Lorebooks, Lorebook Settings & Active Lorebooks per chat
+    if (Array.isArray(bundle.lorebooks)) {
+      for (const book of bundle.lorebooks) {
+        try {
+          await invoke('save_lorebook', { data: JSON.stringify(book) });
+        } catch { /* ignore */ }
+      }
+    }
+    if (bundle.lorebook_settings && typeof bundle.lorebook_settings === 'object') {
+      try {
+        await invoke('save_lorebook_settings', { data: JSON.stringify(bundle.lorebook_settings) });
+      } catch { /* ignore */ }
+    }
+    if (bundle.active_lorebooks && typeof bundle.active_lorebooks === 'object') {
+      try {
+        await invoke('save_active_lorebooks', { data: JSON.stringify(bundle.active_lorebooks) });
       } catch { /* ignore */ }
     }
 

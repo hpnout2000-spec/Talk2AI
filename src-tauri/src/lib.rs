@@ -267,6 +267,8 @@ struct AxumState {
 #[derive(Deserialize)]
 struct KeyQuery {
     key: Option<String>,
+    path: Option<String>,
+    strip_v1: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -562,6 +564,28 @@ fn build_sync_bundle() -> serde_json::Value {
     let genai_memories_str = fs::read_to_string(app_dir.join("genai_memories.json")).unwrap_or_default();
     let genai_memories: serde_json::Value = serde_json::from_str(&genai_memories_str).unwrap_or(serde_json::Value::Null);
 
+    // 12. Lorebooks
+    let lorebooks_dir = app_dir.join("lorebooks");
+    let mut lorebooks: Vec<serde_json::Value> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&lorebooks_dir) {
+        for entry in entries.flatten() {
+            if entry.path().extension().map_or(false, |e| e == "json") {
+                if let Ok(c) = fs::read_to_string(entry.path()) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&c) {
+                        lorebooks.push(v);
+                    }
+                }
+            }
+        }
+    }
+
+    // 13. Lorebook Settings & Active Lorebooks per chat
+    let lorebook_settings_str = fs::read_to_string(app_dir.join("lorebook_settings.json")).unwrap_or_default();
+    let lorebook_settings: serde_json::Value = serde_json::from_str(&lorebook_settings_str).unwrap_or(serde_json::Value::Null);
+
+    let active_lorebooks_str = fs::read_to_string(app_dir.join("active_lorebooks.json")).unwrap_or_default();
+    let active_lorebooks: serde_json::Value = serde_json::from_str(&active_lorebooks_str).unwrap_or(serde_json::Value::Null);
+
     serde_json::json!({
         "settings": settings,
         "characters": characters,
@@ -573,7 +597,10 @@ fn build_sync_bundle() -> serde_json::Value {
         "group_chats": group_chats,
         "skills": skills,
         "credentials": credentials,
-        "genai_memories": genai_memories
+        "genai_memories": genai_memories,
+        "lorebooks": lorebooks,
+        "lorebook_settings": lorebook_settings,
+        "active_lorebooks": active_lorebooks
     })
 }
 
@@ -607,6 +634,7 @@ async fn route_sync_bundle(
 }
 
 async fn route_relay(
+    method: axum::http::Method,
     Query(q): Query<KeyQuery>,
     headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -617,21 +645,51 @@ async fn route_relay(
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
 
-    let api_url = read_api_url();
-    let target = format!("{}/v1/chat/completions", api_url);
+    let req_path = q.path.as_deref().unwrap_or("/v1/chat/completions");
+    if !req_path.starts_with('/')
+        || req_path.contains("..")
+        || req_path.contains("//")
+        || req_path.contains('@')
+        || req_path.contains('\n')
+        || req_path.contains('\r')
+        || req_path.chars().any(|c| c.is_whitespace())
+    {
+        return (StatusCode::BAD_REQUEST, "Invalid relay path").into_response();
+    }
+
+    let mut base_url = read_api_url().trim().trim_end_matches('/').to_string();
+    let strip_v1 = matches!(q.strip_v1.as_deref(), Some("1") | Some("true"));
+    if strip_v1 && base_url.ends_with("/v1") {
+        base_url = base_url[..base_url.len() - 3].trim_end_matches('/').to_string();
+    }
+    let target = format!("{}{}", base_url, req_path);
 
     let client = reqwest::Client::new();
-    let result = client
-        .post(&target)
-        .header("Content-Type", "application/json")
-        .body(body.to_vec())
-        .send()
-        .await;
+    let mut req_builder = match method {
+        axum::http::Method::GET => client.get(&target),
+        axum::http::Method::DELETE => client.delete(&target),
+        axum::http::Method::PUT => client.put(&target),
+        _ => client.post(&target),
+    };
+
+    if !body.is_empty() {
+        req_builder = req_builder
+            .header("Content-Type", "application/json")
+            .body(body.to_vec());
+    }
+
+    let result = req_builder.send().await;
 
     match result {
         Ok(resp) => {
             let status = axum::http::StatusCode::from_u16(resp.status().as_u16())
                 .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("text/event-stream")
+                .to_string();
 
             // Convert reqwest bytes stream to axum Body stream
             let byte_stream = resp.bytes_stream().map(|r| {
@@ -641,7 +699,7 @@ async fn route_relay(
 
             Response::builder()
                 .status(status)
-                .header("Content-Type", "text/event-stream")
+                .header("Content-Type", content_type)
                 .header("Cache-Control", "no-cache")
                 .header("X-Accel-Buffering", "no")
                 .body(body)
@@ -849,6 +907,105 @@ async fn route_push_genai_memories(
     }
 }
 
+async fn route_push_lorebook(
+    Query(q): Query<KeyQuery>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(s): State<AxumState>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    if !check_auth(&q, &headers, addr.ip().to_string(), &s) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let id = match payload.get("id").and_then(|v| v.as_str()) {
+        Some(id) if !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..") => id.to_string(),
+        _ => return (StatusCode::BAD_REQUEST, "Invalid lorebook id").into_response(),
+    };
+    let dir = get_app_dir().join("lorebooks");
+    ensure_dir(&dir);
+    let path = dir.join(format!("{}.json", id));
+    let pretty_str = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
+    match fs::write(&path, pretty_str) {
+        Ok(_) => {
+            use tauri::Emitter;
+            let _ = s.app_handle.emit("host-data-updated", ());
+            StatusCode::OK.into_response()
+        },
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+async fn route_delete_lorebook(
+    Query(q): Query<KeyQuery>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(s): State<AxumState>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    if !check_auth(&q, &headers, addr.ip().to_string(), &s) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let id = payload["id"].as_str().unwrap_or("").to_string();
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return (StatusCode::BAD_REQUEST, "Invalid id").into_response();
+    }
+    let path = get_app_dir().join("lorebooks").join(format!("{}.json", id));
+    if path.exists() {
+        let _ = fs::remove_file(&path);
+    }
+    use tauri::Emitter;
+    let _ = s.app_handle.emit("host-data-updated", ());
+    StatusCode::OK.into_response()
+}
+
+async fn route_push_lorebook_settings(
+    Query(q): Query<KeyQuery>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(s): State<AxumState>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    if !check_auth(&q, &headers, addr.ip().to_string(), &s) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let data = payload["data"].as_str().unwrap_or("");
+    if data.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Missing data").into_response();
+    }
+    match save_lorebook_settings(data.to_string()) {
+        Ok(_) => {
+            use tauri::Emitter;
+            let _ = s.app_handle.emit("host-data-updated", ());
+            StatusCode::OK.into_response()
+        },
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+async fn route_push_active_lorebooks(
+    Query(q): Query<KeyQuery>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(s): State<AxumState>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    if !check_auth(&q, &headers, addr.ip().to_string(), &s) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let data = payload["data"].as_str().unwrap_or("");
+    if data.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Missing data").into_response();
+    }
+    match save_active_lorebooks(data.to_string()) {
+        Ok(_) => {
+            use tauri::Emitter;
+            let _ = s.app_handle.emit("host-data-updated", ());
+            StatusCode::OK.into_response()
+        },
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
 // ─── Tauri Commands: Local Network ───────────────────────────────────
 
 #[tauri::command]
@@ -884,7 +1041,7 @@ async fn start_host_server(
     let app = Router::new()
         .route("/ping", get(route_ping))
         .route("/sync/bundle", get(route_sync_bundle))
-        .route("/relay", post(route_relay))
+        .route("/relay", axum::routing::any(route_relay))
         .route("/push/chat", post(route_push_chat))
         .route("/push/chat", delete(route_delete_chat))
         .route("/push/character", post(route_push_character))
@@ -892,6 +1049,10 @@ async fn start_host_server(
         .route("/push/genai_history", post(route_push_genai_history))
         .route("/push/memory", post(route_push_memory))
         .route("/push/genai_memories", post(route_push_genai_memories))
+        .route("/push/lorebook", post(route_push_lorebook))
+        .route("/push/lorebook", delete(route_delete_lorebook))
+        .route("/push/lorebook_settings", post(route_push_lorebook_settings))
+        .route("/push/active_lorebooks", post(route_push_active_lorebooks))
         .with_state(axum_state)
         .layer(cors);
 
@@ -1712,6 +1873,96 @@ fn load_genai_memories() -> Result<String, String> {
         fs::read_to_string(&path).map_err(|e| e.to_string())
     } else {
         Ok("".to_string())
+    }
+}
+
+// ─── Lorebook Commands ──────────────────────────────────────────────
+
+#[tauri::command]
+fn save_lorebook(data: String) -> Result<String, String> {
+    let lb_val: serde_json::Value = serde_json::from_str(&data).map_err(|e| format!("Invalid JSON: {}", e))?;
+    let id = lb_val.get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Missing id in lorebook data".to_string())?;
+
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err("Invalid lorebook id".to_string());
+    }
+
+    let dir = get_app_dir().join("lorebooks");
+    ensure_dir(&dir);
+    let path = dir.join(format!("{}.json", id));
+    let pretty_str = serde_json::to_string_pretty(&lb_val).unwrap_or(data);
+    fs::write(&path, pretty_str).map_err(|e| e.to_string())?;
+    Ok(id.to_string())
+}
+
+#[tauri::command]
+fn load_lorebooks() -> Result<String, String> {
+    let dir = get_app_dir().join("lorebooks");
+    ensure_dir(&dir);
+    let mut books: Vec<serde_json::Value> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if entry.path().extension().map_or(false, |e| e == "json") {
+                if let Ok(content) = fs::read_to_string(entry.path()) {
+                    if let Ok(book) = serde_json::from_str::<serde_json::Value>(&content) {
+                        books.push(book);
+                    }
+                }
+            }
+        }
+    }
+    serde_json::to_string(&books).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_lorebook(id: String) -> Result<(), String> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err("Invalid lorebook id".to_string());
+    }
+    let path = get_app_dir().join("lorebooks").join(format!("{}.json", id));
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_lorebook_settings(data: String) -> Result<(), String> {
+    let dir = get_app_dir();
+    ensure_dir(&dir);
+    let path = dir.join("lorebook_settings.json");
+    fs::write(&path, data).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn load_lorebook_settings() -> Result<String, String> {
+    let path = get_app_dir().join("lorebook_settings.json");
+    if path.exists() {
+        fs::read_to_string(&path).map_err(|e| e.to_string())
+    } else {
+        Ok("".to_string())
+    }
+}
+
+#[tauri::command]
+fn save_active_lorebooks(data: String) -> Result<(), String> {
+    let dir = get_app_dir();
+    ensure_dir(&dir);
+    let path = dir.join("active_lorebooks.json");
+    fs::write(&path, data).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn load_active_lorebooks() -> Result<String, String> {
+    let path = get_app_dir().join("active_lorebooks.json");
+    if path.exists() {
+        fs::read_to_string(&path).map_err(|e| e.to_string())
+    } else {
+        Ok("{}".to_string())
     }
 }
 
@@ -2579,6 +2830,13 @@ pub fn run() {
             cancel_client_relay,
             save_genai_memories,
             load_genai_memories,
+            save_lorebook,
+            load_lorebooks,
+            delete_lorebook,
+            save_lorebook_settings,
+            load_lorebook_settings,
+            save_active_lorebooks,
+            load_active_lorebooks,
             get_allowed_devices,
             set_device_auth_status,
             remove_allowed_device,

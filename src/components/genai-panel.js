@@ -6612,6 +6612,7 @@ export function initGenAIPanel() {
     try {
       await loadHistory();
       renderMessages();
+      renderRecentChatsList();
       updateGenAIHeaderTitle();
       window.dispatchEvent(new CustomEvent('genai-active-skills-changed'));
       if (window.refreshGenAIThinkingEffortUI) {

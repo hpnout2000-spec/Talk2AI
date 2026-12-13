@@ -62,9 +62,15 @@ export const characterStore = {
     parsedTauri.forEach(c => {
       if (mergedMap.has(c.id)) {
         const localChar = mergedMap.get(c.id);
-        const tauriTime = new Date(c.last_chat_at || 0).getTime();
-        const localTime = new Date(localChar.last_chat_at || 0).getTime();
-        if (tauriTime > localTime) {
+        const tauriTime = Math.max(
+          new Date(c.updated_at || 0).getTime(),
+          new Date(c.last_chat_at || 0).getTime()
+        );
+        const localTime = Math.max(
+          new Date(localChar.updated_at || 0).getTime(),
+          new Date(localChar.last_chat_at || 0).getTime()
+        );
+        if (tauriTime >= localTime) {
           mergedMap.set(c.id, {
             ...c,
             creator_notes: c.creator_notes || localChar.creator_notes || '',
@@ -108,6 +114,7 @@ export const characterStore = {
     const isNew = !existing;
     const merged = existing ? { ...existing, ...characterData } : characterData;
     const character = {
+      ...merged,
       id: merged.id || generateId(),
       name: merged.name || 'Unnamed',
       avatar: merged.avatar || '',
@@ -120,6 +127,7 @@ export const characterStore = {
       first_message: merged.first_message || '',
       alternate_greetings: Array.isArray(merged.alternate_greetings) ? merged.alternate_greetings : [],
       created_at: merged.created_at || new Date().toISOString(),
+      updated_at: new Date().toISOString(),
       last_chat_at: merged.last_chat_at || merged.created_at || new Date().toISOString(),
       message_examples: merged.message_examples || '',
       creator_notes: merged.creator_notes || '',

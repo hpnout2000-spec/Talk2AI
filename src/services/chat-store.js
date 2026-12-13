@@ -68,8 +68,8 @@ export const chatStore = {
           const localMsgLen = localSession.messages ? localSession.messages.length : 0;
           const tauriMsgLen = s.messages ? s.messages.length : 0;
 
-          // If tauri has more messages or is newer, pick it
-          if (tauriTime > localTime || tauriMsgLen > localMsgLen) {
+          // If tauri has more messages or is newer/equal (e.g. host sync), pick it
+          if (tauriTime >= localTime || tauriMsgLen > localMsgLen) {
             mergedMap.set(s.id, s);
           }
         } else {
