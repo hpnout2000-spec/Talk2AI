@@ -70,7 +70,7 @@ export function initSettingsPanel() {
   const labelTranslationStatus = document.getElementById('label-translation-model-status');
   const btnTranslationManual = document.getElementById('btn-translation-model-manual');
 
-  async function updateTranslationModelUI() {
+  async function updateTranslationModelUI(allowAutoLoad = true) {
     if (!btnTranslationInstall || !labelTranslationStatus) return;
 
     let isInstalled = translationService.isModelInstalledSync('en-ru');
@@ -80,27 +80,35 @@ export function initSettingsPanel() {
     const isLoaded = translationService.isModelLoaded('en-ru');
     const isInitializing = translationService.isModelInitializing();
 
-    if (isLoaded || isInstalled) {
+    if (isLoaded) {
       labelTranslationStatus.innerHTML = `
         <svg viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2.5" style="width: 12px; height: 12px; display: inline-block; vertical-align: middle; margin-right: 2px;">
           <polyline points="20 6 9 17 4 12"/>
         </svg>
-        ${isLoaded ? 'Ready' : 'Installed'}
+        Ready
       `;
       btnTranslationInstall.disabled = true;
       btnTranslationInstall.style.opacity = '0.7';
       btnTranslationInstall.style.cursor = 'default';
-
-      if (!isLoaded && !isInitializing) {
-        translationService.init(false, 'en-ru').then(() => {
-          updateTranslationModelUI();
-        });
-      }
     } else if (isInitializing) {
       labelTranslationStatus.textContent = 'Installing...';
       btnTranslationInstall.disabled = true;
       btnTranslationInstall.style.opacity = '0.7';
       btnTranslationInstall.style.cursor = 'default';
+    } else if (isInstalled && allowAutoLoad) {
+      labelTranslationStatus.textContent = 'Loading...';
+      btnTranslationInstall.disabled = true;
+      btnTranslationInstall.style.opacity = '0.7';
+      btnTranslationInstall.style.cursor = 'default';
+
+      translationService.init(false, 'en-ru').then(() => {
+        updateTranslationModelUI(false);
+      });
+    } else if (isInstalled) {
+      labelTranslationStatus.textContent = 'Retry';
+      btnTranslationInstall.disabled = false;
+      btnTranslationInstall.style.opacity = '1';
+      btnTranslationInstall.style.cursor = 'pointer';
     } else {
       labelTranslationStatus.textContent = 'Install';
       btnTranslationInstall.disabled = false;
@@ -121,7 +129,7 @@ export function initSettingsPanel() {
       } catch (err) {
         console.error('Translation install error:', err);
       } finally {
-        updateTranslationModelUI();
+        updateTranslationModelUI(false);
       }
     });
   }

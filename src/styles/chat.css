@@ -1451,6 +1451,17 @@ body.ai-sidebar-open #btn-toggle-genai-header .icon-arrow-right {
   animation: fadeInUp 0.35s ease forwards;
 }
 
+.message.is-deleting {
+  animation: none !important;
+  pointer-events: none !important;
+  overflow: hidden;
+}
+
+.message.is-deleting .message-actions {
+  opacity: 0;
+  pointer-events: none !important;
+}
+
 .message.user {
   justify-content: flex-end;
   flex-direction: row-reverse;
@@ -4650,28 +4661,43 @@ glm-thinking-snippets .glm-snippet.active {
 
 /* ════════════════════════════════════════════════════════════════════
    Global Floating Text Selection Toolbar & Morphing Translation Card
+   (Apple Liquid Glass Morph — matches header pills & settings morph)
    ════════════════════════════════════════════════════════════════════ */
 
 .floating-selection-toolbar {
   position: fixed;
   z-index: 99999;
-  border-radius: 9999px;
-  background: rgba(22, 22, 26, 0.90);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05);
-  transform: translateX(-50%);
-  transition: width 0.32s cubic-bezier(0.16, 1, 0.3, 1),
-              height 0.32s cubic-bezier(0.16, 1, 0.3, 1),
-              border-radius 0.28s cubic-bezier(0.16, 1, 0.3, 1),
-              background-color 0.25s ease,
-              opacity 0.18s ease,
-              transform 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  border-radius: 20px;
+  background: rgba(24, 24, 28, 0.86);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transform-origin: center top;
+  transform: translateX(-50%) scale(0.92) translateY(4px);
+  opacity: 0;
+  will-change: width, height, border-radius, top, left, transform, opacity, box-shadow;
+  transition:
+    width 0.36s cubic-bezier(0.25, 1, 0.35, 1),
+    height 0.36s cubic-bezier(0.25, 1, 0.35, 1),
+    border-radius 0.36s cubic-bezier(0.25, 1, 0.35, 1),
+    top 0.36s cubic-bezier(0.25, 1, 0.35, 1),
+    left 0.36s cubic-bezier(0.25, 1, 0.35, 1),
+    box-shadow 0.36s cubic-bezier(0.25, 1, 0.35, 1),
+    background-color 0.28s ease,
+    border-color 0.28s ease,
+    opacity 0.2s cubic-bezier(0.25, 1, 0.35, 1),
+    transform 0.24s cubic-bezier(0.25, 1, 0.35, 1);
   overflow: hidden;
   user-select: none;
-  pointer-events: auto;
+  pointer-events: none;
   box-sizing: border-box;
+}
+
+.floating-selection-toolbar.is-visible {
+  opacity: 1;
+  transform: translateX(-50%) scale(1) translateY(0);
+  pointer-events: auto;
 }
 
 .floating-selection-toolbar.hidden {
@@ -4680,22 +4706,44 @@ glm-thinking-snippets .glm-snippet.active {
   pointer-events: none;
 }
 
+.floating-selection-toolbar.is-translating {
+  border-radius: 20px;
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
 .floating-selection-toolbar.is-expanded-result {
-  border-radius: 14px;
-  background: rgba(20, 20, 24, 0.96);
-  border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.1);
-  min-width: 180px;
-  max-width: 380px;
-  width: max-content;
+  border-radius: 18px;
+  background: rgba(22, 22, 26, 0.94);
+  border-color: rgba(255, 255, 255, 0.2);
+  box-shadow: 0 20px 48px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.1);
   user-select: text;
 }
 
+/* Layered inner views so outer box morphs smoothly with zero text squishing */
 .toolbar-actions-row {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%) scale(1);
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 2px;
   padding: 3px;
+  height: 36px;
+  box-sizing: border-box;
+  opacity: 1;
+  pointer-events: auto;
+  transition:
+    opacity 0.14s ease,
+    transform 0.22s cubic-bezier(0.25, 1, 0.35, 1);
+}
+
+.floating-selection-toolbar.is-expanded-result .toolbar-actions-row {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) scale(0.88) translateY(-3px);
 }
 
 .toolbar-btn {
@@ -4704,19 +4752,24 @@ glm-thinking-snippets .glm-snippet.active {
   justify-content: center;
   gap: 6px;
   padding: 6px 14px;
+  height: 30px;
+  box-sizing: border-box;
   border: none;
   background: transparent;
   color: #ffffff;
   font-size: 12px;
   font-weight: 500;
-  border-radius: 9999px;
+  border-radius: 15px;
   cursor: pointer;
-  transition: background 0.15s ease,
-              opacity 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              max-width 0.25s cubic-bezier(0.16, 1, 0.3, 1),
-              padding 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              margin 0.22s cubic-bezier(0.16, 1, 0.3, 1),
-              transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+  overflow: hidden;
+  max-width: 160px;
+  transition:
+    background 0.15s ease,
+    opacity 0.18s cubic-bezier(0.25, 1, 0.35, 1),
+    max-width 0.3s cubic-bezier(0.25, 1, 0.35, 1),
+    padding 0.28s cubic-bezier(0.25, 1, 0.35, 1),
+    margin 0.28s cubic-bezier(0.25, 1, 0.35, 1),
+    transform 0.22s cubic-bezier(0.25, 1, 0.35, 1);
   white-space: nowrap;
   outline: none;
 }
@@ -4725,7 +4778,12 @@ glm-thinking-snippets .glm-snippet.active {
   background: rgba(255, 255, 255, 0.12);
 }
 
+.toolbar-btn:active {
+  transform: scale(0.96);
+}
+
 .toolbar-btn.btn-translate {
+  position: relative;
   letter-spacing: 0.02em;
 }
 
@@ -4735,8 +4793,16 @@ glm-thinking-snippets .glm-snippet.active {
   padding-left: 0 !important;
   padding-right: 0 !important;
   margin: 0 !important;
-  transform: scale(0.7) !important;
+  transform: scale(0.75) !important;
   pointer-events: none !important;
+}
+
+.floating-selection-toolbar.is-translating .toolbar-actions-row {
+  gap: 0;
+}
+
+.floating-selection-toolbar.is-translating .toolbar-btn.btn-translate {
+  padding: 6px 12px;
 }
 
 /* Morphing Loading Dots Animation */
@@ -4776,13 +4842,38 @@ glm-thinking-snippets .glm-snippet.active {
   }
 }
 
-/* Selection Translation Result Card */
+/* Selection Translation Result Card (crossfades in like .user-morph-content) */
 .selection-translation-result {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: flex;
   flex-direction: column;
   width: 100%;
   box-sizing: border-box;
-  animation: fadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  transform: scale(0.95) translateY(4px);
+  transition:
+    opacity 0.12s ease,
+    transform 0.18s cubic-bezier(0.25, 1, 0.35, 1),
+    visibility 0s 0.18s;
+}
+
+.floating-selection-toolbar.is-expanded-result .selection-translation-result {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+  transform: scale(1) translateY(0);
+  transition:
+    opacity 0.22s cubic-bezier(0.25, 1, 0.35, 1) 0.08s,
+    transform 0.3s cubic-bezier(0.25, 1, 0.35, 1) 0.05s,
+    visibility 0s;
+}
+
+.floating-selection-toolbar.is-expanded-result.morph-settled .selection-translation-result {
+  position: relative;
 }
 
 .translation-card-header {
@@ -4838,4 +4929,117 @@ glm-thinking-snippets .glm-snippet.active {
   user-select: text;
   scrollbar-width: thin;
   scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+/* ─── Chat Branch Markers ────────────────────────────────────────── */
+
+.chat-branch-marker {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 48rem;
+  margin: -6px 0;
+  padding: 0 var(--space-2);
+  position: relative;
+  animation: fadeIn 0.25s ease forwards;
+  box-sizing: border-box;
+}
+
+.chat-branch-marker::before,
+.chat-branch-marker::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-light, rgba(255, 255, 255, 0.12));
+  min-width: 16px;
+}
+
+.chat-branch-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0 4px;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.chat-branch-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--accent-primary, #38bdf8);
+  flex-shrink: 0;
+}
+
+.chat-branch-from .chat-branch-icon {
+  color: #a855f7;
+}
+
+.chat-branch-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary, #94a3b8);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.chat-branch-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  padding: 2px 7px;
+  color: var(--text-primary, #f1f5f9);
+  font-size: 11px;
+  font-weight: 500;
+  font-family: inherit;
+  cursor: pointer;
+  text-decoration: none;
+  transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  max-width: 260px;
+}
+
+.chat-branch-link-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-branch-link-arrow {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  opacity: 0.7;
+  transition: transform 0.15s ease, opacity 0.15s ease;
+}
+
+.chat-branch-link:hover {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.3);
+  color: #38bdf8;
+}
+
+.chat-branch-from .chat-branch-link:hover {
+  background: rgba(168, 85, 247, 0.15);
+  border-color: rgba(168, 85, 247, 0.3);
+  color: #c084fc;
+}
+
+.chat-branch-link:hover .chat-branch-link-arrow {
+  transform: translateX(2px);
+  opacity: 1;
+}
+
+.chat-branch-link.disabled {
+  opacity: 0.5;
+  pointer-events: none;
+  border-style: dashed;
 }

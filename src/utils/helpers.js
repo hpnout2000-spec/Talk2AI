@@ -2077,3 +2077,107 @@ export function smoothResize(el, updateFn) {
     }
   });
 }
+
+/**
+ * Smoothly animates a chat message element out (canceling any forwards entry
+ * animation, fading, slightly lifting, and collapsing height + flex gap to 0)
+ * before removing it from the DOM.
+ * Returns false if the element is already deleting or disconnected.
+ */
+export function animateRemoveMessage(el, onRemoved) {
+  if (!el || !el.isConnected) {
+    if (typeof onRemoved === 'function') onRemoved();
+    return false;
+  }
+  if (el.classList.contains('is-deleting')) {
+    return false;
+  }
+
+  const rect = el.getBoundingClientRect();
+  if (rect.height <= 0) {
+    el.classList.add('is-deleting');
+    el.remove();
+    if (typeof onRemoved === 'function') onRemoved();
+    return true;
+  }
+
+  const computed = window.getComputedStyle(el);
+  const parent = el.parentElement;
+  const parentStyle = parent ? window.getComputedStyle(parent) : null;
+  const rowGap = parentStyle ? (parseFloat(parentStyle.rowGap) || 0) : 0;
+
+  let hasPrevSibling = false;
+  let hasNextSibling = false;
+  if (parent && rowGap > 0) {
+    let seenSelf = false;
+    for (const child of parent.children) {
+      if (child === el) {
+        seenSelf = true;
+        continue;
+      }
+      if (
+        child.classList.contains('is-deleting') ||
+        child.classList.contains('hidden')
+      ) {
+        continue;
+      }
+      if (!seenSelf) hasPrevSibling = true;
+      else hasNextSibling = true;
+    }
+  }
+
+  el.classList.add('is-deleting');
+  el.style.animation = 'none';
+  el.style.pointerEvents = 'none';
+  el.style.overflow = 'hidden';
+  el.style.boxSizing = 'border-box';
+  el.style.flexShrink = '0';
+  el.style.transition = 'none';
+  el.style.height = `${rect.height}px`;
+  el.style.minHeight = '0px';
+  el.style.marginTop = computed.marginTop;
+  el.style.marginBottom = computed.marginBottom;
+  el.style.paddingTop = computed.paddingTop;
+  el.style.paddingBottom = computed.paddingBottom;
+  el.style.opacity = '1';
+  el.style.transform = 'translateY(0) scale(1) translateZ(0)';
+
+  // Force reflow so the starting state is committed before transitioning
+  void el.offsetHeight;
+
+  const durationMs = 240;
+  el.style.transition = [
+    'opacity 0.17s ease-out',
+    'transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)',
+    `height ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1)`,
+    `margin-top ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1)`,
+    `margin-bottom ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1)`,
+    `padding-top ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1)`,
+    `padding-bottom ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1)`,
+  ].join(', ');
+
+  el.style.opacity = '0';
+  el.style.transform = 'translateY(-6px) scale(0.98) translateZ(0)';
+  el.style.height = '0px';
+  el.style.paddingTop = '0px';
+  el.style.paddingBottom = '0px';
+  el.style.marginTop = hasPrevSibling ? `${-rowGap}px` : '0px';
+  el.style.marginBottom = (!hasPrevSibling && hasNextSibling) ? `${-rowGap}px` : '0px';
+
+  let finished = false;
+  const finalize = () => {
+    if (finished) return;
+    finished = true;
+    el.remove();
+    if (typeof onRemoved === 'function') onRemoved();
+  };
+
+  el.addEventListener('transitionend', (e) => {
+    if (e.target === el && e.propertyName === 'height') {
+      requestAnimationFrame(finalize);
+    }
+  });
+  setTimeout(finalize, durationMs + 80);
+
+  return true;
+}

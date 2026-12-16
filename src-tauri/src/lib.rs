@@ -2837,6 +2837,21 @@ fn show_chat_context_menu(app_handle: tauri::AppHandle, window: tauri::Window, c
     let _ = window.popup_menu(&menu);
 }
 
+#[tauri::command]
+fn show_character_chat_context_menu(app_handle: tauri::AppHandle, window: tauri::Window, chat_id: String) {
+    use tauri::menu::{Menu, MenuItemBuilder};
+
+    let rename_id = format!("char_rename_chat:{}", chat_id);
+    let ai_rename_id = format!("char_ai_rename_chat:{}", chat_id);
+
+    let rename_i = MenuItemBuilder::with_id(rename_id, "Rename").build(&app_handle).unwrap();
+    let ai_rename_i = MenuItemBuilder::with_id(ai_rename_id, "AI rename").build(&app_handle).unwrap();
+
+    let menu = Menu::with_items(&app_handle, &[&rename_i, &ai_rename_i]).unwrap();
+
+    let _ = window.popup_menu(&menu);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -2895,6 +2910,7 @@ pub fn run() {
             set_device_auth_status,
             remove_allowed_device,
             show_chat_context_menu,
+            show_character_chat_context_menu,
             open_models_folder,
             check_local_model_exists,
             read_model_file
@@ -2911,6 +2927,14 @@ pub fn run() {
                     let chat_id = id_str.trim_start_matches("genai_ai_rename_chat:");
                     use tauri::Emitter;
                     let _ = app_handle.emit("genai_chat_context_ai_rename", chat_id);
+                } else if id_str.starts_with("char_rename_chat:") {
+                    let chat_id = id_str.trim_start_matches("char_rename_chat:");
+                    use tauri::Emitter;
+                    let _ = app_handle.emit("char_chat_context_rename", chat_id);
+                } else if id_str.starts_with("char_ai_rename_chat:") {
+                    let chat_id = id_str.trim_start_matches("char_ai_rename_chat:");
+                    use tauri::Emitter;
+                    let _ = app_handle.emit("char_chat_context_ai_rename", chat_id);
                 }
             });
             Ok(())

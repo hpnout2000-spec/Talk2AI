@@ -25,6 +25,8 @@ import {
   wrapWordsInSpans,
   unescapeString,
   smoothResize,
+  animateRemoveMessage,
+  generateId,
 } from '../utils/helpers.js';
 import morphdom from '../vendor/morphdom.js';
 import { perf } from '../utils/perf.js';
@@ -1205,11 +1207,63 @@ export function initChat() {
   // Chat History Toggle
   const btnToggleHistory = document.getElementById('btn-toggle-history');
   if (btnToggleHistory) {
+    let historyToggleSeq = 0;
+    let historyAnimTimer = null;
+
     btnToggleHistory.addEventListener('click', () => {
       const section = btnToggleHistory.closest('.sidebar-section');
-      if (section) {
-        section.classList.toggle('collapsed');
+      if (!section) return;
+
+      const seq = ++historyToggleSeq;
+      if (historyAnimTimer) {
+        clearTimeout(historyAnimTimer);
+        historyAnimTimer = null;
       }
+
+      const willCollapse = !section.classList.contains('collapsed');
+      const startH = section.getBoundingClientRect().height;
+
+      // Measure target height at rest without CSS transitions
+      section.style.transition = 'none';
+      section.style.height = '';
+      section.style.flex = '';
+      section.classList.remove('is-animating');
+      section.classList.toggle('collapsed', willCollapse);
+      const endH = section.getBoundingClientRect().height;
+
+      // Restore starting visual state immediately before animating
+      section.classList.toggle('collapsed', !willCollapse);
+      section.classList.add('is-animating');
+      section.style.flex = '0 0 auto';
+      section.style.height = `${startH}px`;
+      void section.offsetHeight;
+
+      // Trigger smooth height + inner opacity/transform transition
+      section.classList.toggle('collapsed', willCollapse);
+      section.style.transition = 'height 0.34s cubic-bezier(0.16, 1, 0.3, 1)';
+      section.style.height = `${endH}px`;
+
+      const finish = () => {
+        if (seq !== historyToggleSeq) return;
+        if (historyAnimTimer) {
+          clearTimeout(historyAnimTimer);
+          historyAnimTimer = null;
+        }
+        section.removeEventListener('transitionend', onTransitionEnd);
+        section.classList.remove('is-animating');
+        section.style.transition = '';
+        section.style.height = '';
+        section.style.flex = '';
+      };
+
+      const onTransitionEnd = (e) => {
+        if (e.target === section && e.propertyName === 'height') {
+          finish();
+        }
+      };
+
+      section.addEventListener('transitionend', onTransitionEnd);
+      historyAnimTimer = setTimeout(finish, 400);
     });
   }
 
@@ -1883,10 +1937,21 @@ export function initChat() {
     }
     if (appState.currentCharacter?.id === charId) {
       updateChatHistory();
-  updateRegenerateVisibility();
-  updateContinueVisibility();
+      updateChatBranchLinkTitles();
+      updateRegenerateVisibility();
+      updateContinueVisibility();
     }
   });
+
+  if (!window._charChatContextMenuListenersAttached && window.__TAURI__ && window.__TAURI__.event) {
+    window._charChatContextMenuListenersAttached = true;
+    window.__TAURI__.event.listen('char_chat_context_rename', (event) => {
+      renameCharacterChat(event.payload);
+    });
+    window.__TAURI__.event.listen('char_chat_context_ai_rename', (event) => {
+      aiRenameCharacterChat(event.payload);
+    });
+  }
 
   // Make AI comment feature global
   window.requestAiComment = requestAiComment;
@@ -3034,6 +3099,7 @@ async function sendMessage() {
                         session.last_auto_named_count = msgCount;
                         await chatStore.renameSession(session.id, newName, session.character_id);
                         updateChatHistory();
+                        updateChatBranchLinkTitles();
   updateRegenerateVisibility();
   updateContinueVisibility();
                       } else {
@@ -3046,6 +3112,7 @@ async function sendMessage() {
                           session.last_auto_named_count = msgCount;
                           await chatStore.renameSession(session.id, newName, session.character_id);
                           updateChatHistory();
+                          updateChatBranchLinkTitles();
   updateRegenerateVisibility();
   updateContinueVisibility();
                         } else {
@@ -4191,6 +4258,14 @@ function appendMessage(msg, isStreaming = false, character = null) {
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
             </svg>
           </button>
+          <button class="btn-branch-msg" title="Branch from this message">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="6" y1="3" x2="6" y2="15"/>
+              <circle cx="18" cy="6" r="3"/>
+              <circle cx="6" cy="18" r="3"/>
+              <path d="M18 9a9 9 0 0 1-9 9"/>
+            </svg>
+          </button>
           `}
           <button class="btn-translate-msg" title="Translate">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -4289,13 +4364,30 @@ function appendMessage(msg, isStreaming = false, character = null) {
 
   // Delete button
   el.querySelector('.btn-delete-msg')?.addEventListener('click', () => {
+    if (el.classList.contains('is-deleting')) return;
     const btwGroup = el.closest('.btw-branch-group');
     chatStore.deleteMessage(msg.id);
-    el.style.opacity = '0';
-    el.style.transform = 'translateY(-10px)';
-    el.style.transition = 'all 0.3s ease';
-    setTimeout(() => {
-      el.remove();
+
+    // Abort suggestions generation if any
+    if (appState.suggestionsAbortController) {
+      appState.suggestionsAbortController.abort();
+      appState.suggestionsAbortController = null;
+    }
+
+    // Clear visible suggestions if they were for this message or because list changed
+    const options = messagesContainer.querySelectorAll('.continuation-options');
+    options.forEach(opt => opt.remove());
+
+    // Smoothly remove any branch markers attached to this message
+    if (Array.isArray(el._branchMarkers) && el._branchMarkers.length > 0) {
+      el._branchMarkers.forEach(marker => {
+        if (marker && marker.isConnected) {
+          animateRemoveMessage(marker);
+        }
+      });
+    }
+
+    animateRemoveMessage(el, () => {
       if (btwGroup && btwGroup.isConnected) {
         const remaining = btwGroup.querySelectorAll('.message');
         const toggleEl = btwGroup.previousElementSibling;
@@ -4307,26 +4399,24 @@ function appendMessage(msg, isStreaming = false, character = null) {
           toggleEl.textContent = formatBtwCollapseText(qCount, !btwGroup.classList.contains('is-collapsed'));
         }
       }
-    }, 300);
+      updateRegenerateVisibility();
+      updateContinueVisibility();
+    });
+
     chatStore.saveCurrentSession();
     updateRegenerateVisibility();
     updateContinueVisibility();
     updateContextIndicator();
-
-    // Abort suggestions generation if any
-    if (appState.suggestionsAbortController) {
-      appState.suggestionsAbortController.abort();
-      appState.suggestionsAbortController = null;
-    }
-
-    // Clear visible suggestions if they were for this message or because list changed
-    const options = messagesContainer.querySelectorAll('.continuation-options');
-    options.forEach(opt => opt.remove());
   });
 
   // Edit button
   el.querySelector('.btn-edit-msg')?.addEventListener('click', () => {
     enterEditMode(msg, el);
+  });
+
+  // Branch button
+  el.querySelector('.btn-branch-msg')?.addEventListener('click', () => {
+    branchCharacterChat(msg);
   });
 
   // AI Comment button
@@ -4374,6 +4464,29 @@ function appendMessage(msg, isStreaming = false, character = null) {
   });
 
   messagesContainer.appendChild(el);
+
+  // Render branch markers (from original chat / to branched chats)
+  const branchMarkers = [];
+  if (msg.branched_from) {
+    const marker = createChatBranchMarkerEl('from', msg.branched_from.sessionId);
+    if (marker) {
+      messagesContainer.appendChild(marker);
+      branchMarkers.push(marker);
+    }
+  }
+  if (Array.isArray(msg.branches) && msg.branches.length > 0) {
+    for (const b of msg.branches) {
+      const marker = createChatBranchMarkerEl('to', b.sessionId);
+      if (marker) {
+        messagesContainer.appendChild(marker);
+        branchMarkers.push(marker);
+      }
+    }
+  }
+  if (branchMarkers.length > 0) {
+    el._branchMarkers = branchMarkers;
+  }
+
   updateRegenerateVisibility();
   updateContinueVisibility();
   scrollToBottom(true);
@@ -4603,7 +4716,7 @@ window.scrollToBottom = scrollToBottom;
 
 function updateRegenerateVisibility() {
   // Only the last assistant message should have the regenerate button
-  const allMessages = messagesContainer.querySelectorAll('.message:not(.btw-message)');
+  const allMessages = messagesContainer.querySelectorAll('.message:not(.btw-message):not(.is-deleting)');
   allMessages.forEach(m => m.querySelector('.btn-regenerate')?.classList.add('hidden'));
 
   const lastMsg = allMessages[allMessages.length - 1];
@@ -4613,7 +4726,7 @@ function updateRegenerateVisibility() {
 }
 
 export function updateContinueVisibility() {
-  const allMessages = messagesContainer.querySelectorAll('.message:not(.btw-message)');
+  const allMessages = messagesContainer.querySelectorAll('.message:not(.btw-message):not(.is-deleting)');
   allMessages.forEach(m => m.querySelector('.btn-continue-msg')?.classList.add('hidden'));
 
   const lastMsg = allMessages[allMessages.length - 1];
@@ -5493,6 +5606,7 @@ async function triggerAssistantGeneration() {
                         session.last_auto_named_count = msgCount;
                         await chatStore.renameSession(session.id, newName, session.character_id);
                         updateChatHistory();
+                        updateChatBranchLinkTitles();
   updateRegenerateVisibility();
   updateContinueVisibility();
                       } else {
@@ -5505,6 +5619,7 @@ async function triggerAssistantGeneration() {
                           session.last_auto_named_count = msgCount;
                           await chatStore.renameSession(session.id, newName, session.character_id);
                           updateChatHistory();
+                          updateChatBranchLinkTitles();
   updateRegenerateVisibility();
   updateContinueVisibility();
                         } else {
@@ -5596,6 +5711,320 @@ async function triggerAssistantGeneration() {
   }
 }
 
+// ─── Character Chat Branching & Context Menu (Rename / AI Rename) ────
+
+function getCharacterSessionTitle(session) {
+  if (!session) return 'New Chat';
+  if (session.custom_title) return session.custom_title;
+  if (session.title) return session.title;
+  const firstUserMsg = (session.messages || []).find(m => m.role === 'user' && !m.isBtw);
+  return firstUserMsg
+    ? firstUserMsg.content.substring(0, 40) + (firstUserMsg.content.length > 40 ? '...' : '')
+    : 'New Chat';
+}
+
+function createChatBranchMarkerEl(type, targetSessionId) {
+  const charId = appState.currentCharacter?.id;
+  const sessions = charId ? chatStore.getSessions(charId) : [];
+  const targetSession = sessions.find(s => String(s.id) === String(targetSessionId));
+  if (!targetSession && type === 'to') {
+    return null; // Target branch chat was deleted
+  }
+  const targetTitle = targetSession
+    ? getCharacterSessionTitle(targetSession)
+    : (type === 'from' ? 'Original Chat' : 'Branched Chat');
+
+  const marker = document.createElement('div');
+  marker.className = `chat-branch-marker chat-branch-${type}`;
+  marker.dataset.targetSessionId = targetSessionId;
+  marker.dataset.branchType = type;
+
+  const labelText = type === 'from' ? 'Branched from' : 'Branched to';
+
+  marker.innerHTML = `
+    <div class="chat-branch-content">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="chat-branch-icon">
+        <line x1="6" y1="3" x2="6" y2="15"/>
+        <circle cx="18" cy="6" r="3"/>
+        <circle cx="6" cy="18" r="3"/>
+        <path d="M18 9a9 9 0 0 1-9 9"/>
+      </svg>
+      <span class="chat-branch-label">${labelText}</span>
+      <button class="chat-branch-link ${!targetSession ? 'disabled' : ''}" data-session-id="${escapeHtml(targetSessionId)}" title="${targetSession ? 'Switch to ' + escapeHtml(targetTitle) : 'Chat not found'}" type="button">
+        <span class="chat-branch-link-title">${escapeHtml(targetTitle)}</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="chat-branch-link-arrow"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    </div>
+  `;
+
+  if (targetSession) {
+    const linkBtn = marker.querySelector('.chat-branch-link');
+    linkBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const freshSessions = appState.currentCharacter ? chatStore.getSessions(appState.currentCharacter.id) : [];
+      const freshTarget = freshSessions.find(s => String(s.id) === String(targetSessionId));
+      if (freshTarget) {
+        loadChat(freshTarget);
+      } else {
+        showToast('Branched chat not found', 'warning');
+      }
+    });
+  }
+
+  return marker;
+}
+
+function updateChatBranchLinkTitles() {
+  if (!messagesContainer || !appState.currentCharacter) return;
+  const sessions = chatStore.getSessions(appState.currentCharacter.id);
+  messagesContainer.querySelectorAll('.chat-branch-marker').forEach(marker => {
+    const targetSessionId = marker.dataset.targetSessionId;
+    const type = marker.dataset.branchType;
+    if (!targetSessionId) return;
+    const sess = sessions.find(s => String(s.id) === String(targetSessionId));
+    const linkBtn = marker.querySelector('.chat-branch-link');
+    const titleSpan = marker.querySelector('.chat-branch-link-title');
+    if (sess) {
+      const title = getCharacterSessionTitle(sess);
+      if (titleSpan) titleSpan.textContent = title;
+      if (linkBtn) {
+        linkBtn.classList.remove('disabled');
+        linkBtn.title = `Switch to ${title}`;
+      }
+    } else if (type === 'to') {
+      marker.remove();
+    } else if (linkBtn) {
+      linkBtn.classList.add('disabled');
+      linkBtn.title = 'Chat not found';
+      if (titleSpan) titleSpan.textContent = 'Original Chat';
+    }
+  });
+}
+
+async function branchCharacterChat(msg) {
+  if (appState.isGenerating) {
+    showToast('Please wait for generation to finish before branching', 'warning');
+    return;
+  }
+  const originalSession = appState.currentChat;
+  const character = appState.currentCharacter;
+  if (!originalSession || !character || !msg) return;
+
+  const msgIndex = (originalSession.messages || []).findIndex(m => m.id === msg.id);
+  if (msgIndex === -1) return;
+
+  const now = new Date().toISOString();
+
+  // Copy messages strictly up to and including the chosen message (excluding /btw side questions)
+  const clonedMessages = JSON.parse(
+    JSON.stringify(originalSession.messages.slice(0, msgIndex + 1).filter(m => !m.isBtw))
+  );
+
+  // Clean existing branch pointers on cloned messages so the new branch starts fresh
+  clonedMessages.forEach(m => {
+    delete m.branches;
+    delete m.branched_from;
+  });
+
+  const newSessionId = generateId();
+
+  // Mark the last cloned message as branched from the original session
+  if (clonedMessages.length > 0) {
+    clonedMessages[clonedMessages.length - 1].branched_from = {
+      sessionId: originalSession.id,
+      timestamp: now
+    };
+  }
+
+  // Record the new branch on the original message
+  const originalMsg = originalSession.messages[msgIndex];
+  if (!originalMsg.branches) originalMsg.branches = [];
+  originalMsg.branches.push({
+    sessionId: newSessionId,
+    timestamp: now
+  });
+
+  const originalTitle = getCharacterSessionTitle(originalSession);
+  const cleanBaseTitle = originalTitle.replace(/^Branched •\s*/, '');
+  const newTitle = `Branched • ${cleanBaseTitle}`;
+
+  const clonedMsgIds = new Set(clonedMessages.map(m => m.id));
+  const clonedAiComments = Array.isArray(originalSession.ai_comments)
+    ? JSON.parse(JSON.stringify(originalSession.ai_comments.filter(c => clonedMsgIds.has(c.target_message_id))))
+    : [];
+  const rawChunks = originalSession.summaryChunks || originalSession.summary_chunks || [];
+  const clonedChunks = JSON.parse(JSON.stringify(rawChunks.filter(ch => ch && clonedMsgIds.has(ch.endMsgId))));
+
+  const newSession = {
+    id: newSessionId,
+    character_id: originalSession.character_id,
+    persona_id: originalSession.persona_id || 'default',
+    ...(originalSession.user_name ? { user_name: originalSession.user_name } : {}),
+    ...(originalSession.selected_greeting_index != null ? { selected_greeting_index: originalSession.selected_greeting_index } : {}),
+    ...(originalSession.active_lorebooks ? { active_lorebooks: JSON.parse(JSON.stringify(originalSession.active_lorebooks)) } : {}),
+    messages: clonedMessages,
+    ai_comments: clonedAiComments,
+    indicators: originalSession.indicators
+      ? JSON.parse(JSON.stringify(originalSession.indicators))
+      : { enabled: false, list: [] },
+    summaryChunks: clonedChunks,
+    summary_chunks: JSON.parse(JSON.stringify(clonedChunks)),
+    custom_title: newTitle,
+    title: newTitle,
+    is_branched: true,
+    branched_from: {
+      sessionId: originalSession.id,
+      timestamp: now
+    },
+    created_at: now,
+    updated_at: now,
+  };
+
+  chatStore.addSession(newSession);
+  await chatStore.saveSession(originalSession);
+  await chatStore.saveSession(newSession);
+
+  loadChat(newSession);
+  showToast(`Branched to "${newTitle}"`, 'success');
+}
+
+async function renameCharacterChat(chatId) {
+  const charId = appState.currentCharacter?.id;
+  if (!charId || !chatId) return;
+  const sessions = chatStore.getSessions(charId);
+  const session = sessions.find(s => String(s.id) === String(chatId));
+  if (!session) return;
+
+  const currentTitle = getCharacterSessionTitle(session);
+  const newName = await showPrompt('Rename Chat', 'Enter a new name for this chat:', currentTitle);
+  if (newName !== null && newName.trim().length > 0) {
+    const trimmed = newName.trim();
+    await chatStore.renameSession(session.id, trimmed, charId);
+    if (appState.currentChat && String(appState.currentChat.id) === String(session.id)) {
+      appState.currentChat.custom_title = trimmed;
+      appState.currentChat.title = trimmed;
+    }
+    updateChatHistory();
+    updateChatBranchLinkTitles();
+    showToast(`Renamed to "${trimmed}"`, 'success');
+  }
+}
+
+const renamingCharacterChatIds = new Set();
+
+async function aiRenameCharacterChat(chatId) {
+  const charId = appState.currentCharacter?.id;
+  if (!charId || !chatId) return;
+  const sessions = chatStore.getSessions(charId);
+  const session = sessions.find(s => String(s.id) === String(chatId));
+  const key = String(chatId);
+  if (!session || renamingCharacterChatIds.has(key)) return;
+
+  const chatMessages = (session.messages || []).filter(m => m.role !== 'system' && !m.isBtw);
+  if (chatMessages.length === 0) {
+    showToast('No messages to generate a name from', 'info');
+    return;
+  }
+
+  renamingCharacterChatIds.add(key);
+  updateChatHistory();
+
+  try {
+    const newName = await api.generateChatName(chatMessages, true);
+    if (newName && newName !== 'New Chat') {
+      session.last_auto_named_count = chatMessages.length;
+      await chatStore.renameSession(session.id, newName, charId);
+      if (appState.currentChat && String(appState.currentChat.id) === String(session.id)) {
+        appState.currentChat.custom_title = newName;
+        appState.currentChat.title = newName;
+      }
+      showToast(`Renamed to "${newName}"`, 'success');
+    } else {
+      showToast('Failed to generate chat name', 'warning');
+    }
+  } catch (e) {
+    console.error('[Chat] AI rename failed:', e);
+    showToast('AI rename failed', 'error');
+  } finally {
+    renamingCharacterChatIds.delete(key);
+    updateChatHistory();
+    updateChatBranchLinkTitles();
+  }
+}
+
+let charChatFallbackMenuEl = null;
+
+function hideCharacterChatFallbackContextMenu() {
+  if (charChatFallbackMenuEl) {
+    charChatFallbackMenuEl.classList.add('hidden');
+    charChatFallbackMenuEl.dataset.chatId = '';
+  }
+}
+
+function showCharacterChatFallbackContextMenu(e, chatId) {
+  if (!charChatFallbackMenuEl) {
+    charChatFallbackMenuEl = document.createElement('div');
+    charChatFallbackMenuEl.className = 'chat-history-context-menu hidden';
+    charChatFallbackMenuEl.innerHTML = `
+      <button type="button" class="chat-history-context-menu-item" data-action="rename">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+        </svg>
+        <span>Rename</span>
+      </button>
+      <button type="button" class="chat-history-context-menu-item" data-action="ai-rename">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+        </svg>
+        <span>AI rename</span>
+      </button>
+    `;
+    document.body.appendChild(charChatFallbackMenuEl);
+
+    charChatFallbackMenuEl.addEventListener('click', (evt) => {
+      const btn = evt.target.closest('.chat-history-context-menu-item');
+      if (!btn) return;
+      evt.stopPropagation();
+      const targetId = charChatFallbackMenuEl.dataset.chatId;
+      const action = btn.dataset.action;
+      hideCharacterChatFallbackContextMenu();
+      if (!targetId) return;
+      if (action === 'rename') renameCharacterChat(targetId);
+      else if (action === 'ai-rename') aiRenameCharacterChat(targetId);
+    });
+
+    document.addEventListener('click', (evt) => {
+      if (charChatFallbackMenuEl && !charChatFallbackMenuEl.contains(evt.target)) {
+        hideCharacterChatFallbackContextMenu();
+      }
+    });
+    document.addEventListener('contextmenu', (evt) => {
+      if (charChatFallbackMenuEl && !evt.target.closest('.chat-history-item')) {
+        hideCharacterChatFallbackContextMenu();
+      }
+    });
+    document.addEventListener('keydown', (evt) => {
+      if (evt.key === 'Escape') hideCharacterChatFallbackContextMenu();
+    });
+  }
+
+  charChatFallbackMenuEl.dataset.chatId = chatId;
+  charChatFallbackMenuEl.classList.remove('hidden');
+
+  const menuRect = charChatFallbackMenuEl.getBoundingClientRect();
+  let x = e.clientX;
+  let y = e.clientY;
+  if (x + menuRect.width > window.innerWidth - 8) {
+    x = Math.max(8, window.innerWidth - menuRect.width - 8);
+  }
+  if (y + menuRect.height > window.innerHeight - 8) {
+    y = Math.max(8, window.innerHeight - menuRect.height - 8);
+  }
+  charChatFallbackMenuEl.style.left = `${x}px`;
+  charChatFallbackMenuEl.style.top = `${y}px`;
+}
+
 export function updateChatHistory() {
   if (!appState.currentCharacter) return;
 
@@ -5607,26 +6036,24 @@ export function updateChatHistory() {
 
   // Напрямую обновляем DOM
   list.innerHTML = sessions.map(session => {
-    const firstUserMsg = session.messages.find(m => m.role === 'user' && !m.isBtw);
-    let title = session.custom_title;
-    if (!title) {
-      title = firstUserMsg
-        ? firstUserMsg.content.substring(0, 40) + (firstUserMsg.content.length > 40 ? '...' : '')
-        : 'New Chat';
-    }
-
+    const title = getCharacterSessionTitle(session);
     const isActive = currentChat && (session.id === currentChat.id);
+    const isBranched = !!(session.is_branched || session.branched_from || (title && title.startsWith('Branched • ')));
+    const isRenaming = renamingCharacterChatIds.has(String(session.id));
 
     return `
-      <div class="chat-history-item ${isActive ? 'active' : ''}" data-chat-id="${session.id}">
+      <div class="chat-history-item ${isActive ? 'active' : ''} ${isRenaming ? 'is-renaming' : ''}" data-chat-id="${session.id}">
         <div class="chat-history-item-icon">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
           </svg>
         </div>
         <div class="chat-history-item-info">
-          <div class="chat-history-item-title">${escapeHtml(title)}</div>
-          <div class="chat-history-item-date" data-timestamp="${session.updated_at || ''}" data-custom-tooltip="${formatExactTime(session.updated_at)}">${formatTime(session.updated_at)}</div>
+          <div class="chat-history-item-title">${isRenaming ? 'Renaming...' : escapeHtml(title)}</div>
+          <div class="chat-history-item-date">
+            <span class="chat-history-item-time" data-timestamp="${session.updated_at || ''}" data-custom-tooltip="${formatExactTime(session.updated_at)}">${formatTime(session.updated_at)}</span>
+            ${isBranched ? `<span class="chat-history-item-branched"> • Branched</span>` : ''}
+          </div>
         </div>
         <button class="chat-history-item-delete" data-delete-chat="${session.id}" title="Delete chat">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -5640,6 +6067,24 @@ export function updateChatHistory() {
   // Инициализация обработчиков только один раз
   if (!list._listenersAttached) {
     list._listenersAttached = true;
+
+    list.addEventListener('contextmenu', (e) => {
+      const item = e.target.closest('.chat-history-item');
+      if (!item) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const chatId = item.dataset.chatId;
+      if (!chatId) return;
+
+      if (window.__TAURI_INTERNALS__) {
+        window.__TAURI_INTERNALS__.invoke('show_character_chat_context_menu', { chatId }).catch(() => {
+          showCharacterChatFallbackContextMenu(e, chatId);
+        });
+      } else {
+        showCharacterChatFallbackContextMenu(e, chatId);
+      }
+    });
+
     list.addEventListener('click', async (e) => {
       // Удаление
       const deleteBtn = e.target.closest('[data-delete-chat]');
@@ -5650,8 +6095,9 @@ export function updateChatHistory() {
         if (confirmed) {
           await chatStore.deleteSession(appState.currentCharacter.id, chatId);
           updateChatHistory();
-  updateRegenerateVisibility();
-  updateContinueVisibility();
+          updateChatBranchLinkTitles();
+          updateRegenerateVisibility();
+          updateContinueVisibility();
           if (appState.currentChat?.id === chatId) {
             clearMessages();
             const container = document.getElementById('chat-messages');

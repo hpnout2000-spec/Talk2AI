@@ -65,10 +65,15 @@ export function initSmartContextMgr() {
     });
   }
 
-  async function updateRagModelUI() {
+  async function updateRagModelUI(allowAutoLoad = true) {
     if (!btnRagInstall || !labelRagStatus) return;
 
-    const isInstalledOnDisk = localStorage.getItem('smart_context_model_installed') === 'true';
+    let isInstalledOnDisk = false;
+    try {
+      isInstalledOnDisk = localStorage.getItem('smart_context_model_installed') === 'true';
+    } catch {
+      isInstalledOnDisk = false;
+    }
     const isModelLoaded = genaiEmbeddingsStore.isModelLoaded();
     const isCurrentlyInitializing = genaiEmbeddingsStore.isModelInitializing();
 
@@ -80,7 +85,9 @@ export function initSmartContextMgr() {
         hasVectorsInDB = vectors > 0;
         if (hasVectorsInDB) {
           // Restore the lost localStorage flag
-          localStorage.setItem('smart_context_model_installed', 'true');
+          try {
+            localStorage.setItem('smart_context_model_installed', 'true');
+          } catch {}
           console.log('[RAG UI] Restored smart_context_model_installed flag from IndexedDB data');
         }
       } catch (e) {
@@ -90,57 +97,78 @@ export function initSmartContextMgr() {
 
     const isEffectivelyInstalled = isInstalledOnDisk || hasVectorsInDB;
 
-    console.log('[RAG UI] updateRagModelUI called:', { isModelLoaded, isCurrentlyInitializing, isInstalledOnDisk, hasVectorsInDB });
+    console.log('[RAG UI] updateRagModelUI called:', { isModelLoaded, isCurrentlyInitializing, isInstalledOnDisk, hasVectorsInDB, allowAutoLoad });
 
-    if (isModelLoaded || isEffectivelyInstalled) {
+    if (isModelLoaded) {
       labelRagStatus.innerHTML = `
         <svg viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2.5" style="width: 12px; height: 12px; display: inline-block; vertical-align: middle; margin-right: 2px;">
           <polyline points="20 6 9 17 4 12"/>
         </svg>
-        ${isModelLoaded ? 'Ready' : 'Installed'}
+        Ready
       `;
       btnRagInstall.disabled = true;
       btnRagInstall.style.opacity = '0.7';
       btnRagInstall.style.cursor = 'default';
-
-      // Auto-load silently in the background if installed but not loaded in memory yet
-      if (!isModelLoaded && !isCurrentlyInitializing) {
-        console.log('[RAG UI] Model installed on disk but not loaded, initiating background load...');
-        genaiEmbeddingsStore.init(false).then((success) => {
-          console.log('[RAG UI] Background load completed:', success);
-          updateRagModelUI();
-        }).catch(err => {
-          console.error('[RAG UI] Background load failed:', err);
-        });
-      }
+      btnRagInstall.title = 'Model loaded and ready';
     } else if (isCurrentlyInitializing) {
       labelRagStatus.textContent = 'Loading...';
       btnRagInstall.disabled = true;
       btnRagInstall.style.opacity = '0.7';
       btnRagInstall.style.cursor = 'default';
+      btnRagInstall.title = 'Loading model...';
+    } else if (isEffectivelyInstalled && allowAutoLoad) {
+      labelRagStatus.textContent = 'Loading...';
+      btnRagInstall.disabled = true;
+      btnRagInstall.style.opacity = '0.7';
+      btnRagInstall.style.cursor = 'default';
+      btnRagInstall.title = 'Loading model...';
+
+      // Auto-load silently in the background once if installed but not loaded in memory yet
+      console.log('[RAG UI] Model installed on disk but not loaded, initiating background load...');
+      genaiEmbeddingsStore.init(false).then((success) => {
+        console.log('[RAG UI] Background load completed:', success);
+        updateRagModelUI(false);
+      }).catch(err => {
+        console.error('[RAG UI] Background load failed:', err);
+        updateRagModelUI(false);
+      });
+    } else if (isEffectivelyInstalled) {
+      // Background auto-load already attempted and failed; let user retry manually
+      const lastErr = genaiEmbeddingsStore.lastInitError;
+      const errText = lastErr ? (lastErr.message || String(lastErr)) : '';
+      labelRagStatus.textContent = 'Retry';
+      btnRagInstall.disabled = false;
+      btnRagInstall.style.opacity = '1';
+      btnRagInstall.style.cursor = 'pointer';
+      btnRagInstall.title = errText ? `Last error: ${errText}` : 'Click to retry loading model';
     } else {
       labelRagStatus.textContent = 'Install';
       btnRagInstall.disabled = false;
       btnRagInstall.style.opacity = '1';
       btnRagInstall.style.cursor = 'pointer';
+      btnRagInstall.title = 'Download and initialize multilingual-e5-small (~118 MB)';
     }
   }
 
+  window.addEventListener('rag-model-status-changed', () => {
+    updateRagModelUI(false);
+  });
+
   // Open inside Settings Float & Morph (level 2 under GenAI)
   if (btnOpen) {
-    btnOpen.addEventListener('click', () => {
+    btnOpen.addEventListener('click', async () => {
       loadSettingsToSC();
       renderSmartContextChats();
-      updateRagModelUI();
       openSettingsView('genai-smart-context');
+      await updateRagModelUI(true);
       const sessions = getGenaiSessions() || [];
-      genaiEmbeddingsStore.migrateExistingSummaries(sessions).then(updateRagModelUI);
+      genaiEmbeddingsStore.migrateExistingSummaries(sessions).then(() => updateRagModelUI(false));
     });
   }
 
   // Open directly from dropdown gear icon (shortcut)
   if (btnOpenGear) {
-    btnOpenGear.addEventListener('click', (e) => {
+    btnOpenGear.addEventListener('click', async (e) => {
       e.stopPropagation();
       // Hide the chat popover dropdown
       const chatMenuPopover = document.getElementById('genai-chat-menu-popover');
@@ -149,10 +177,10 @@ export function initSmartContextMgr() {
       }
       loadSettingsToSC();
       renderSmartContextChats();
-      updateRagModelUI();
       openSettingsView('genai-smart-context', { fromExternal: true });
+      await updateRagModelUI(true);
       const sessions = getGenaiSessions() || [];
-      genaiEmbeddingsStore.migrateExistingSummaries(sessions).then(updateRagModelUI);
+      genaiEmbeddingsStore.migrateExistingSummaries(sessions).then(() => updateRagModelUI(false));
     });
   }
 
@@ -164,7 +192,7 @@ export function initSmartContextMgr() {
       btnRagInstall.disabled = true;
       btnRagInstall.style.opacity = '0.7';
       await genaiEmbeddingsStore.init(true);
-      updateRagModelUI();
+      updateRagModelUI(false);
     });
   }
 
@@ -184,7 +212,7 @@ export function initSmartContextMgr() {
         btnRagReindex.disabled = false;
         btnRagReindex.style.opacity = '1';
         if (span) span.textContent = initialText;
-        updateRagModelUI();
+        updateRagModelUI(false);
       }
     });
   }

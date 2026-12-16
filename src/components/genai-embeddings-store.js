@@ -4,8 +4,83 @@
 
 import { pipeline, env } from '../vendor/transformers.js';
 
-// Configuration
-env.allowLocalModels = false; // Force downloading from HuggingFace Hub (cached locally by browser)
+// Shared promise queue to serialize `env` mutations & pipeline loading across
+// Transformers.js consumers (embeddings + translation) without race conditions.
+function runWithTransformersEnvLock(fn) {
+  const prev = globalThis.__vibeTransformersEnvLock || Promise.resolve();
+  const next = prev.then(fn, fn);
+  globalThis.__vibeTransformersEnvLock = next.catch(() => {});
+  return next;
+}
+
+// Guard env.fetch against Tauri/SPA servers returning HTTP 200 index.html for missing model assets
+function ensureSafeTransformersFetch() {
+  if (globalThis.__vibeSafeTransformersFetchInstalled) return;
+  const rawFetch = (typeof env.fetch === 'function' ? env.fetch : globalThis.fetch?.bind(globalThis));
+  if (!rawFetch) return;
+  globalThis.__vibeSafeTransformersFetchInstalled = true;
+  env.fetch = async (input, init) => {
+    const res = await rawFetch(input, init);
+    const url = typeof input === 'string' ? input : (input?.url || '');
+    const ct = (res.headers?.get?.('content-type') || '').toLowerCase();
+    // Model configs, tokenizers, ONNX weights, and WASM/MJS binaries are never HTML
+    if (res.ok && ct.includes('text/html') && /(\/models\/|\/vendor\/|\.(json|onnx|wasm|mjs|model|txt|jinja)(\?|$))/i.test(url)) {
+      return new Response(null, { status: 404, statusText: 'Not Found (HTML fallback rejected)' });
+    }
+    return res;
+  };
+}
+
+// Self-heal only invalid text/html entries inside the Transformers.js HTTP cache (never touches user saves/IndexedDB)
+async function purgePoisonedHtmlModelCache(modelId) {
+  if (typeof caches === 'undefined') return;
+  try {
+    const cache = await caches.open(env.cacheKey || 'transformers-cache');
+    const keys = await cache.keys();
+    for (const req of keys) {
+      if (!req.url.includes(modelId)) continue;
+      const cached = await cache.match(req);
+      if (!cached) continue;
+      const ct = (cached.headers?.get?.('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        console.warn('[Embeddings] Purging corrupted HTML cache entry:', req.url);
+        await cache.delete(req);
+      }
+    }
+  } catch (err) {
+    console.warn('[Embeddings] Cache inspection skipped:', err);
+  }
+}
+
+function configureEmbeddingsEnv() {
+  const origin = (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null')
+    ? window.location.origin
+    : '';
+  const vendorBase = origin ? `${origin}/vendor/` : './vendor/';
+
+  ensureSafeTransformersFetch();
+
+  // Always load multilingual-e5-small directly from HuggingFace Hub (browser-cached).
+  // Use an isolated localModelPath so checkCachedResource() never picks up stale /models/ HTML cache entries.
+  env.allowLocalModels = false;
+  env.allowRemoteModels = true;
+  env.localModelPath = '/__remote_only__/';
+  env.remoteHost = 'https://huggingface.co/';
+
+  // Configure local ONNX WASM paths without clobbering blob URLs already created by ensureWasmLoaded()
+  if (env.backends?.onnx?.wasm) {
+    env.backends.onnx.wasm.proxy = false;
+    const currentPaths = env.backends.onnx.wasm.wasmPaths;
+    const hasBlobMjs = currentPaths && typeof currentPaths === 'object' && String(currentPaths.mjs || '').startsWith('blob:');
+    if (!hasBlobMjs) {
+      env.backends.onnx.wasm.wasmPaths = {
+        mjs: `${vendorBase}ort-wasm-simd-threaded.asyncify.mjs`,
+        wasm: `${vendorBase}ort-wasm-simd-threaded.asyncify.wasm`
+      };
+    }
+  }
+}
+
 // We upgrade to E5 which is much more advanced for multilingual tasks
 const MODEL_NAME = 'Xenova/multilingual-e5-small';
 const DB_NAME = 'genai_embeddings_db';
@@ -15,6 +90,7 @@ let extractorPipeline = null;
 let db = null;
 let openDbPromise = null;
 let isInitializing = false;
+let initPromise = null;
 
 // ─── IndexedDB Setup ────────────────────────────────────────────────
 
@@ -94,6 +170,7 @@ async function getAllVectors() {
 // ─── Math & Hashing ─────────────────────────────────────────────────
 
 function cosineSimilarity(vecA, vecB) {
+  if (!vecA || !vecB || vecA.length === 0 || vecA.length !== vecB.length) return 0;
   let dotProduct = 0;
   let normA = 0;
   let normB = 0;
@@ -119,53 +196,77 @@ function computeHash(str) {
 // ─── Core Logic ─────────────────────────────────────────────────────
 
 export const genaiEmbeddingsStore = {
+  lastInitError: null,
   
   async init(showToasts = true) {
     if (extractorPipeline) return true;
-    if (isInitializing) {
-      // Wait for initialization to complete
-      while (isInitializing) {
-        await new Promise(r => setTimeout(r, 100));
-      }
-      return !!extractorPipeline;
-    }
+    if (initPromise) return initPromise;
 
-    try {
-      isInitializing = true;
-      await openDB();
-      console.log('[Embeddings] Downloading/Loading model:', MODEL_NAME);
-      if (showToasts && window.showToast) {
-        window.showToast('Smart Context: Downloading advanced search model (~118 MB)... This will take a moment on first run.', 'info');
+    isInitializing = true;
+    initPromise = (async () => {
+      try {
+        this.lastInitError = null;
+        await openDB();
+        console.log('[Embeddings] Downloading/Loading model:', MODEL_NAME);
+        if (showToasts && window.showToast) {
+          window.showToast('Smart Context: Downloading advanced search model (~118 MB)... This will take a moment on first run.', 'info');
+        }
+        // Serialize env configuration + model loading so translation-service cannot clobber remoteHost/allowLocalModels
+        extractorPipeline = await runWithTransformersEnvLock(async () => {
+          configureEmbeddingsEnv();
+          await purgePoisonedHtmlModelCache(MODEL_NAME);
+          return await pipeline('feature-extraction', MODEL_NAME, {
+            dtype: 'q8',
+            device: 'wasm'
+          });
+        });
+        console.log('[Embeddings] Model loaded successfully.');
+        try {
+          localStorage.setItem('smart_context_model_installed', 'true');
+        } catch (storageErr) {
+          console.warn('[Embeddings] Could not persist smart_context_model_installed flag:', storageErr);
+        }
+
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('rag-model-status-changed', {
+            detail: { status: 'ready' }
+          }));
+        }
+        
+        if (showToasts && window.showToast) {
+          window.showToast('Smart Context: Model loaded successfully!', 'success');
+        }
+        return true;
+      } catch (e) {
+        this.lastInitError = e;
+        const errMsg = (e && typeof e === 'object') ? (e.message || e.toString()) : String(e || 'Unknown error');
+        console.error('[Embeddings] Initialization failed:', e);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('rag-model-status-changed', {
+            detail: { status: 'error', error: errMsg }
+          }));
+        }
+        if (showToasts && window.showToast) {
+          window.showToast(`Smart Context: Failed to load model (${errMsg.substring(0, 90)})`, 'error');
+        }
+        return false;
+      } finally {
+        isInitializing = false;
+        initPromise = null;
       }
-      // We use feature-extraction pipeline with 8-bit quantization for performance and memory
-      extractorPipeline = await pipeline('feature-extraction', MODEL_NAME, {
-        dtype: 'q8'
-      });
-      console.log('[Embeddings] Model loaded successfully.');
-      localStorage.setItem('smart_context_model_installed', 'true');
-      
-      if (showToasts && window.showToast) {
-        window.showToast('Smart Context: Model loaded successfully!', 'success');
-      }
-      return true;
-    } catch (e) {
-      console.error('[Embeddings] Initialization failed:', e);
-      if (showToasts && window.showToast) {
-        window.showToast('Smart Context: Failed to load model. Search is temporarily disabled.', 'error');
-      }
-      return false;
-    } finally {
-      isInitializing = false;
-    }
+    })();
+
+    return initPromise;
   },
 
   async getVector(text, isQuery = false) {
-    if (!extractorPipeline) await this.init();
+    if (!extractorPipeline) await this.init(false);
     if (!extractorPipeline) throw new Error('Embeddings pipeline not initialized');
 
+    const rawText = String(text ?? '').trim();
     // E5 models require 'query: ' or 'passage: ' prefixes
     const prefix = isQuery ? 'query: ' : 'passage: ';
-    const formattedText = text.startsWith('query:') || text.startsWith('passage:') ? text : prefix + text;
+    const formattedText = rawText.startsWith('query:') || rawText.startsWith('passage:') ? rawText : prefix + rawText;
 
     // Run the text through the model
     const output = await extractorPipeline(formattedText, { pooling: 'mean', normalize: true });
@@ -191,6 +292,7 @@ export const genaiEmbeddingsStore = {
 
     for (let i = 0; i < chunkTexts.length; i++) {
       const text = chunkTexts[i];
+      if (!text || typeof text !== 'string' || !text.trim()) continue;
       const hash = computeHash(text);
       const id = `${strSessionId}_${i}`;
       processedIds.add(id);
@@ -236,9 +338,9 @@ export const genaiEmbeddingsStore = {
    * @param {object} options { topK, threshold, maxPerSession, excludeSessionId }
    */
   async search(queryText, options = {}) {
-    const topK = options.topK || 3;
-    const threshold = options.threshold || 0.6;
-    const maxPerSession = options.maxPerSession || 2;
+    const topK = options.topK ?? 3;
+    const threshold = options.threshold ?? 0.6;
+    const maxPerSession = options.maxPerSession ?? 2;
     const excludeSessionId = options.excludeSessionId;
 
     // If model is not loaded and not initializing, try to load it.
@@ -258,10 +360,12 @@ export const genaiEmbeddingsStore = {
     if (allVectors.length === 0) return [];
 
     // Calculate similarities
-    const scored = allVectors.map(rec => ({
-      ...rec,
-      score: cosineSimilarity(queryVector, rec.embedding)
-    }));
+    const scored = allVectors
+      .filter(rec => rec && rec.embedding && rec.embedding.length > 0)
+      .map(rec => ({
+        ...rec,
+        score: cosineSimilarity(queryVector, rec.embedding)
+      }));
 
     // Sort descending by score
     scored.sort((a, b) => b.score - a.score);
@@ -269,14 +373,15 @@ export const genaiEmbeddingsStore = {
     // Filter, Deduplicate and Pick Top K
     const results = [];
     const sessionCounts = {};
+    const excludeStr = excludeSessionId != null ? String(excludeSessionId) : null;
 
     for (const rec of scored) {
-      if (excludeSessionId && rec.session_id === excludeSessionId) continue;
+      if (excludeStr !== null && String(rec.session_id) === excludeStr) continue;
       
       if (results.length >= topK) break;
       if (rec.score < threshold) continue;
 
-      const sid = rec.session_id;
+      const sid = String(rec.session_id);
       if (!sessionCounts[sid]) sessionCounts[sid] = 0;
       
       // Diversity check
@@ -295,7 +400,12 @@ export const genaiEmbeddingsStore = {
    * Remove all vectors for a given session (e.g., when a chat is deleted or removed from Smart Context)
    */
   async removeSession(sessionId) {
-    if (!await this.init(false)) return;
+    try {
+      await openDB();
+    } catch (e) {
+      console.error('[Embeddings] Failed to open DB for removeSession:', e);
+      return;
+    }
     const strId = String(sessionId);
     const existingStr = await getVectorsBySession(strId);
     let existingNum = [];

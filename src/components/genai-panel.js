@@ -11,7 +11,7 @@ import { skillsStore } from '../services/skills-store.js';
 import { gameStore } from '../services/game-store.js';
 import { groupChatStore } from '../services/group-chat-store.js';
 import { appState } from '../state.js';
-import { renderMarkdown, autoResizeTextarea, formatTime, formatExactTime, injectCursor, escapeHtml, parseThinking, parseStreamThinking, parseGLMThinking, stripLeadingThinkingTags, createThinkingBlockHTML, wrapWordsInSpans, unescapeString, smoothResize } from '../utils/helpers.js';
+import { renderMarkdown, autoResizeTextarea, formatTime, formatExactTime, injectCursor, escapeHtml, parseThinking, parseStreamThinking, parseGLMThinking, stripLeadingThinkingTags, createThinkingBlockHTML, wrapWordsInSpans, unescapeString, smoothResize, animateRemoveMessage } from '../utils/helpers.js';
 import morphdom from '../vendor/morphdom.js';
 import { generateImageComfyUI, checkComfyUIConnection, buildAutoPromptFromContext } from '../services/comfyui-service.js';
 import { loadChat } from './chat.js';
@@ -29,6 +29,7 @@ import {
   parseChatSlashCommands,
   injectBtwReminderIntoUserMessage,
   resolveBtwTurnId,
+  formatBtwCollapseText,
   createBtwCollapseGroup,
   collapseTrailingBtwElements,
 } from '../utils/slash-commands.js';
@@ -2670,24 +2671,61 @@ function renderMessages() {
 function deleteGenaiMessage(entry, el) {
   const idx = genaiHistory.indexOf(entry);
   if (idx === -1) return;
+  if (el && el.classList.contains('is-deleting')) return;
 
-  if (el) {
-    el.style.opacity = '0';
-    el.style.transform = 'translateY(-8px)';
-    el.style.transition = 'all 0.2s cubic-bezier(0.16, 1, 0.3, 1)';
-    setTimeout(() => {
-      const curIdx = genaiHistory.indexOf(entry);
-      if (curIdx !== -1) {
-        genaiHistory.splice(curIdx, 1);
-        saveHistory();
-        renderMessages();
+  // Remove from history immediately so state and empty-send regeneration stay in sync
+  genaiHistory.splice(idx, 1);
+  saveHistory();
+
+  const showEmptyStateIfNeeded = () => {
+    if (!messagesEl) return;
+    const stillEmpty = !genaiHistory.some(m => m && m.role !== 'system' && !m.isHidden);
+    if (stillEmpty && !messagesEl.querySelector('.genai-empty-state')) {
+      messagesEl.innerHTML = `
+        <div class="genai-empty-state">
+          <div class="genai-empty-icon">✨</div>
+          <p>Hi! I'm GenAI—your virtual friend🤖<br>I can tell you about characters, change settings, and even chat on your behalf!</p>
+        </div>`;
+    }
+  };
+
+  if (el && el.isConnected) {
+    const btwGroup = el.closest('.genai-btw-branch-group');
+
+    // Close any open rewrite dropdown inside this message
+    el.querySelectorAll('.genai-rewrite-dropdown:not(.hidden)').forEach(d => {
+      d.classList.add('hidden');
+      d.closest('.genai-rewrite-wrapper')?.classList.remove('is-open');
+      d.closest('.genai-msg-actions-cloud')?.classList.remove('is-open');
+    });
+
+    // Smoothly remove any branch markers attached to this message
+    if (Array.isArray(el._branchMarkers) && el._branchMarkers.length > 0) {
+      el._branchMarkers.forEach(marker => {
+        if (marker && marker.isConnected) {
+          animateRemoveMessage(marker);
+        }
+      });
+    }
+
+    animateRemoveMessage(el, () => {
+      if (btwGroup && btwGroup.isConnected) {
+        const remaining = btwGroup.querySelectorAll('.genai-msg');
+        const toggleEl = btwGroup.previousElementSibling;
+        if (remaining.length === 0) {
+          if (toggleEl?.classList.contains('genai-btw-collapse-toggle')) toggleEl.remove();
+          btwGroup.remove();
+        } else if (toggleEl?.classList.contains('genai-btw-collapse-toggle')) {
+          const qCount = btwGroup.querySelectorAll('.genai-msg.genai-user').length || Math.max(1, Math.ceil(remaining.length / 2));
+          toggleEl.textContent = formatBtwCollapseText(qCount, !btwGroup.classList.contains('is-collapsed'));
+        }
       }
-    }, 200);
+      showEmptyStateIfNeeded();
+    });
   } else {
-    genaiHistory.splice(idx, 1);
-    saveHistory();
-    renderMessages();
+    showEmptyStateIfNeeded();
   }
+
   if (window.showToast) {
     window.showToast('Message deleted', 'info');
   }
@@ -3153,18 +3191,28 @@ function appendMsgEl(entry) {
 
   messagesEl.appendChild(el);
 
+  const branchMarkers = [];
   // If this message was branched from another session, render the branch marker
   if (entry.branched_from) {
     const marker = createBranchMarkerEl('from', entry.branched_from.sessionId);
-    if (marker) messagesEl.appendChild(marker);
+    if (marker) {
+      messagesEl.appendChild(marker);
+      branchMarkers.push(marker);
+    }
   }
 
   // If this message was branched to other sessions, render the branch markers
   if (Array.isArray(entry.branches) && entry.branches.length > 0) {
     for (const b of entry.branches) {
       const marker = createBranchMarkerEl('to', b.sessionId);
-      if (marker) messagesEl.appendChild(marker);
+      if (marker) {
+        messagesEl.appendChild(marker);
+        branchMarkers.push(marker);
+      }
     }
+  }
+  if (branchMarkers.length > 0) {
+    el._branchMarkers = branchMarkers;
   }
 
   if (!isUser && entry.finish_reason === 'length') {
@@ -6261,16 +6309,25 @@ async function sendUserMessage() {
   const rawText = parsedInput.text.trim();
   const isBtw = parsedInput.isBtw;
   const jailbreakOverride = parsedInput.jailbreakOverride;
-  if (!rawText && !activeReplyQuote) {
-    if (parsedInput.hasCommand) {
-      showToast(isBtw ? 'Type a question after /btw' : 'Type a message after the slash command', 'info');
-    }
-    return;
-  }
   if (isGenerating) {
     if (!abortController) {
       console.warn('[GenAI] Recovered from stale isGenerating state');
       isGenerating = false;
+    } else {
+      return;
+    }
+  }
+
+  let shouldTriggerGenerationOnly = false;
+  if (!rawText && !activeReplyQuote) {
+    if (parsedInput.hasCommand) {
+      showToast(isBtw ? 'Type a question after /btw' : 'Type a message after the slash command', 'info');
+      return;
+    }
+    // If input is empty, trigger AI generation when the last visible non-btw message is from the user
+    const lastMsg = [...genaiHistory].reverse().find(m => m && !m.isBtw && m.role !== 'system' && !m.isHidden);
+    if (lastMsg && lastMsg.role === 'user') {
+      shouldTriggerGenerationOnly = true;
     } else {
       return;
     }
@@ -6294,6 +6351,17 @@ async function sendUserMessage() {
         warningPopup.classList.add('hidden');
       }
     }
+  }
+
+  if (shouldTriggerGenerationOnly) {
+    collapseTrailingBtwElements(messagesEl, {
+      btwSelector: '.genai-msg.genai-btw-msg',
+      toggleClass: 'genai-btw-collapse-toggle',
+      groupClass: 'genai-btw-branch-group',
+      userSelector: '.genai-msg.genai-user',
+    });
+    await streamGenAI(null, null, null, jailbreakOverride, null);
+    return;
   }
 
   let text = rawText;

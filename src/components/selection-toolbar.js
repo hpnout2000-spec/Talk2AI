@@ -25,6 +25,16 @@ let currentTargetContainer = null; // 'chat' or 'genai'
 let isTranslating = false;
 let isResultShown = false;
 let lastTranslatedText = '';
+let stateToken = 0;
+let hideTimer = null;
+let morphCleanupTimer = null;
+let activeMorphCleanup = null;
+
+const PILL_HEIGHT = 38; // 36px inner row + 2px border
+const LOADING_PILL_WIDTH = 56;
+const CARD_MIN_WIDTH = 200;
+const CARD_MAX_WIDTH = 380;
+const VIEWPORT_MARGIN = 12;
 
 export function initSelectionToolbar() {
   toolbarEl = document.getElementById('floating-selection-toolbar');
@@ -45,10 +55,185 @@ export function initSelectionToolbar() {
   const chatContainer = document.getElementById('chat-messages');
   const genaiContainer = document.getElementById('genai-messages');
 
-  function hideToolbar() {
+  function cancelPendingAnimations() {
+    if (hideTimer) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+    if (morphCleanupTimer) {
+      clearTimeout(morphCleanupTimer);
+      morphCleanupTimer = null;
+    }
+    if (activeMorphCleanup) {
+      activeMorphCleanup();
+      activeMorphCleanup = null;
+    }
+  }
+
+  function clampLeftForWidth(desiredLeft, boxWidth) {
+    const half = boxWidth / 2;
+    const minLeft = VIEWPORT_MARGIN + half;
+    const maxLeft = Math.max(minLeft, window.innerWidth - VIEWPORT_MARGIN - half);
+    return Math.round(Math.max(minLeft, Math.min(maxLeft, desiredLeft)));
+  }
+
+  function clampTopForHeight(desiredTop, boxHeight) {
+    const maxTop = Math.max(VIEWPORT_MARGIN, window.innerHeight - VIEWPORT_MARGIN - boxHeight);
+    return Math.round(Math.max(VIEWPORT_MARGIN, Math.min(maxTop, desiredTop)));
+  }
+
+  /**
+   * Measure natural pill dimensions for current visible action buttons.
+   */
+  function measurePillSize() {
+    if (!actionsRowEl) return { width: 96, height: PILL_HEIGHT };
+    const prevPos = actionsRowEl.style.position;
+    const prevWidth = actionsRowEl.style.width;
+    const prevTransform = actionsRowEl.style.transform;
+    const prevVis = actionsRowEl.style.visibility;
+    actionsRowEl.style.position = 'static';
+    actionsRowEl.style.width = 'max-content';
+    actionsRowEl.style.transform = 'none';
+    actionsRowEl.style.visibility = 'hidden';
+
+    const w = Math.ceil(actionsRowEl.offsetWidth) + 2; // +2px for 1px borders
+    const h = Math.max(PILL_HEIGHT, Math.ceil(actionsRowEl.offsetHeight) + 2);
+
+    actionsRowEl.style.position = prevPos;
+    actionsRowEl.style.width = prevWidth;
+    actionsRowEl.style.transform = prevTransform;
+    actionsRowEl.style.visibility = prevVis;
+    return { width: w, height: h };
+  }
+
+  /**
+   * Measure natural expanded card dimensions off-flow without causing flicker or text squish.
+   */
+  function measureResultCardSize() {
+    const maxW = Math.min(CARD_MAX_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2);
+    const minW = Math.min(CARD_MIN_WIDTH, maxW);
+
+    if (!resultCardEl) return { width: minW, height: 100 };
+
+    const wasHidden = resultCardEl.classList.contains('hidden');
+    resultCardEl.classList.remove('hidden');
+
+    const prevTransition = resultCardEl.style.transition;
+    const prevVis = resultCardEl.style.visibility;
+    const prevPos = resultCardEl.style.position;
+    const prevTransform = resultCardEl.style.transform;
+    const prevWidth = resultCardEl.style.width;
+    const prevMinW = resultCardEl.style.minWidth;
+    const prevMaxW = resultCardEl.style.maxWidth;
+
+    resultCardEl.style.transition = 'none';
+    resultCardEl.style.visibility = 'hidden';
+    resultCardEl.style.position = 'fixed';
+    resultCardEl.style.transform = 'none';
+    resultCardEl.style.width = 'max-content';
+    resultCardEl.style.minWidth = `${minW}px`;
+    resultCardEl.style.maxWidth = `${maxW}px`;
+    void resultCardEl.offsetHeight;
+
+    const rawW = Math.ceil(resultCardEl.offsetWidth);
+    const targetWidth = Math.max(minW, Math.min(maxW, rawW + 2));
+
+    // Measure height at exact final inner width so text wrapping matches 1:1
+    resultCardEl.style.width = `${targetWidth - 2}px`;
+    void resultCardEl.offsetHeight;
+    const targetHeight = Math.ceil(resultCardEl.offsetHeight) + 2;
+
+    resultCardEl.style.transition = prevTransition;
+    resultCardEl.style.visibility = prevVis;
+    resultCardEl.style.position = prevPos;
+    resultCardEl.style.transform = prevTransform;
+    resultCardEl.style.width = prevWidth;
+    resultCardEl.style.minWidth = prevMinW;
+    resultCardEl.style.maxWidth = prevMaxW;
+    if (wasHidden) resultCardEl.classList.add('hidden');
+
+    return { width: targetWidth, height: targetHeight };
+  }
+
+  /**
+   * Synchronized concrete pixel morph (mirrors settings-panel.js & header capsule morphs).
+   */
+  function morphContainerTo({ width, height, left, top, onSettled }) {
+    cancelPendingAnimations();
+
+    // Capture exact live CSS-interpolated dimensions (unaffected by transform scale)
+    const cs = getComputedStyle(toolbarEl);
+    const startW = Math.round(parseFloat(cs.width)) || LOADING_PILL_WIDTH;
+    const startH = Math.round(parseFloat(cs.height)) || PILL_HEIGHT;
+    const startLeft = Math.round(parseFloat(cs.left)) || Math.round(toolbarEl.getBoundingClientRect().left + startW / 2);
+    const startTop = Math.round(parseFloat(cs.top)) || Math.round(toolbarEl.getBoundingClientRect().top);
+
+    // 1. Lock concrete starting values with transitions paused
+    toolbarEl.style.transition = 'none';
+    toolbarEl.style.width = `${startW}px`;
+    toolbarEl.style.height = `${startH}px`;
+    toolbarEl.style.left = `${startLeft}px`;
+    toolbarEl.style.top = `${startTop}px`;
+    void toolbarEl.offsetHeight; // force reflow
+
+    // 2. Restore CSS transitions and animate to exact target pixels on next frame
+    toolbarEl.style.transition = '';
+    const tokenAtStart = stateToken;
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      toolbarEl.removeEventListener('transitionend', onEnd);
+      if (morphCleanupTimer) {
+        clearTimeout(morphCleanupTimer);
+        morphCleanupTimer = null;
+      }
+      if (activeMorphCleanup === finish) activeMorphCleanup = null;
+      if (tokenAtStart === stateToken && onSettled) {
+        onSettled();
+      }
+    };
+
+    const onEnd = (e) => {
+      if (e.target !== toolbarEl) return;
+      if (e.propertyName !== 'width' && e.propertyName !== 'height') return;
+      finish();
+    };
+
+    activeMorphCleanup = finish;
+    toolbarEl.addEventListener('transitionend', onEnd);
+    morphCleanupTimer = setTimeout(finish, 420);
+
+    requestAnimationFrame(() => {
+      if (tokenAtStart !== stateToken) return;
+      toolbarEl.style.width = `${width}px`;
+      toolbarEl.style.height = `${height}px`;
+      if (left !== undefined) toolbarEl.style.left = `${left}px`;
+      if (top !== undefined) toolbarEl.style.top = `${top}px`;
+    });
+  }
+
+  function hideToolbar(immediate = false) {
     if (!toolbarEl || toolbarEl.classList.contains('hidden')) return;
-    toolbarEl.classList.add('hidden');
-    resetToolbarState();
+    stateToken++;
+    cancelPendingAnimations();
+
+    if (immediate) {
+      toolbarEl.classList.remove('is-visible');
+      toolbarEl.classList.add('hidden');
+      resetToolbarState();
+      return;
+    }
+
+    toolbarEl.classList.remove('is-visible');
+    const tokenAtHide = stateToken;
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
+      if (tokenAtHide !== stateToken) return;
+      toolbarEl.classList.add('hidden');
+      resetToolbarState();
+    }, 200);
   }
 
   function resetToolbarState() {
@@ -57,9 +242,16 @@ export function initSelectionToolbar() {
     currentSelectedText = '';
     currentTargetContainer = null;
 
-    toolbarEl.classList.remove('is-expanded-result');
+    toolbarEl.classList.remove('is-translating', 'is-expanded-result', 'morph-settled');
+    toolbarEl.style.transition = '';
+    toolbarEl.style.width = '';
+    toolbarEl.style.height = '';
+
     if (actionsRowEl) actionsRowEl.classList.remove('hidden');
-    if (resultCardEl) resultCardEl.classList.add('hidden');
+    if (resultCardEl) {
+      resultCardEl.classList.add('hidden');
+      resultCardEl.style.width = '';
+    }
 
     if (btnReplyEl) {
       btnReplyEl.classList.remove('fade-out-collapse');
@@ -123,10 +315,11 @@ export function initSelectionToolbar() {
       return;
     }
 
-    currentSelectedText = text;
-    currentTargetContainer = target;
+    const wasVisible = !toolbarEl.classList.contains('hidden') && toolbarEl.classList.contains('is-visible');
+    stateToken++;
+    cancelPendingAnimations();
 
-    // Reset button states
+    // Reset button states cleanly
     resetToolbarState();
     currentSelectedText = text;
     currentTargetContainer = target;
@@ -140,20 +333,43 @@ export function initSelectionToolbar() {
       }
     }
 
-    // Position toolbar above the selection
-    let top = rect.top - 44;
-    let left = rect.left + (rect.width / 2);
+    // Unhide so we can measure exact pill size at current button layout
+    toolbarEl.classList.remove('hidden');
+    const pillSize = measurePillSize();
 
-    if (top < 12) {
-      top = rect.bottom + 10;
+    // Position toolbar above the selection
+    let desiredTop = rect.top - pillSize.height - 8;
+    let desiredLeft = rect.left + (rect.width / 2);
+
+    if (desiredTop < VIEWPORT_MARGIN) {
+      desiredTop = rect.bottom + 10;
     }
 
-    // Keep left coordinate within screen margins
-    left = Math.max(80, Math.min(window.innerWidth - 80, left));
+    const clampedLeft = clampLeftForWidth(desiredLeft, pillSize.width);
+    const clampedTop = clampTopForHeight(desiredTop, pillSize.height);
 
-    toolbarEl.style.top = `${top}px`;
-    toolbarEl.style.left = `${left}px`;
-    toolbarEl.classList.remove('hidden');
+    if (!wasVisible) {
+      // Snap initial position & concrete pill size before entrance fade/scale
+      toolbarEl.style.transition = 'none';
+      toolbarEl.style.width = `${pillSize.width}px`;
+      toolbarEl.style.height = `${pillSize.height}px`;
+      toolbarEl.style.top = `${clampedTop}px`;
+      toolbarEl.style.left = `${clampedLeft}px`;
+      void toolbarEl.offsetHeight;
+      toolbarEl.style.transition = '';
+
+      const tokenAtShow = stateToken;
+      requestAnimationFrame(() => {
+        if (tokenAtShow !== stateToken) return;
+        toolbarEl.classList.add('is-visible');
+      });
+    } else {
+      // Smoothly glide & resize to new selection
+      toolbarEl.style.width = `${pillSize.width}px`;
+      toolbarEl.style.height = `${pillSize.height}px`;
+      toolbarEl.style.top = `${clampedTop}px`;
+      toolbarEl.style.left = `${clampedLeft}px`;
+    }
   }
 
   // Reply Button Click
@@ -176,6 +392,7 @@ export function initSelectionToolbar() {
       e.preventDefault();
       if (isTranslating || !currentSelectedText) return;
 
+      const reqToken = stateToken;
       isTranslating = true;
       btnTranslateEl.disabled = true;
 
@@ -184,18 +401,29 @@ export function initSelectionToolbar() {
         btnReplyEl.classList.add('fade-out-collapse');
       }
 
-      // 2. Morph the Translate button into 3-dots pulsing loader
+      // 2. Morph the Translate pill smoothly into a compact 3-dot pulsing capsule
+      toolbarEl.classList.add('is-translating');
       if (translateTextEl) translateTextEl.classList.add('hidden');
       if (loadingDotsEl) loadingDotsEl.classList.remove('hidden');
 
+      const curLeft = parseFloat(toolbarEl.style.left) || (toolbarEl.getBoundingClientRect().left + toolbarEl.getBoundingClientRect().width / 2);
+      const curTop = parseFloat(toolbarEl.style.top) || toolbarEl.getBoundingClientRect().top;
+      morphContainerTo({
+        width: LOADING_PILL_WIDTH,
+        height: PILL_HEIGHT,
+        left: clampLeftForWidth(curLeft, LOADING_PILL_WIDTH),
+        top: curTop
+      });
+
       const startTime = Date.now();
-      const isLoaded = translationService.isModelLoaded('en-ru');
+      const detectedDir = translationService.detectDirection(currentSelectedText);
+      const isLoaded = translationService.isModelLoaded(detectedDir);
       if (!isLoaded && window.showToast) {
         window.showToast('Loading translation model (~15-30s on first use)...', 'info');
       }
 
       try {
-        const translationPromise = translationService.translate(currentSelectedText);
+        const translationPromise = translationService.translate(currentSelectedText, detectedDir);
         const timeoutMs = isLoaded ? 20000 : 75000;
         const timeoutPromise = new Promise((_, reject) => {
           setTimeout(() => reject(new Error(isLoaded ? 'Translation timed out.' : 'Model initialization timed out. Please check Settings > Language.')), timeoutMs);
@@ -203,15 +431,17 @@ export function initSelectionToolbar() {
 
         const result = await Promise.race([translationPromise, timeoutPromise]);
 
-        // Ensure smooth visual perception of the morph (min 220ms)
+        // Ensure the compact loading-pill morph is visibly perceptible (min 240ms)
         const elapsed = Date.now() - startTime;
-        if (elapsed < 220) {
-          await new Promise(r => setTimeout(r, 220 - elapsed));
+        if (elapsed < 240) {
+          await new Promise(r => setTimeout(r, 240 - elapsed));
         }
 
+        if (reqToken !== stateToken) return;
         renderTranslationResult(result.translation, result.direction);
       } catch (err) {
         console.error('[Translation Toolbar Error]', err);
+        if (reqToken !== stateToken) return;
         renderTranslationResult(err.message || 'Translation failed', 'error');
       } finally {
         isTranslating = false;
@@ -222,10 +452,6 @@ export function initSelectionToolbar() {
   function renderTranslationResult(translationText, direction) {
     isResultShown = true;
     lastTranslatedText = translationText;
-
-    // Switch view from action buttons to result card
-    if (actionsRowEl) actionsRowEl.classList.add('hidden');
-    if (resultCardEl) resultCardEl.classList.remove('hidden');
 
     if (resultBadgeEl) {
       if (direction === 'ru-en') {
@@ -241,16 +467,35 @@ export function initSelectionToolbar() {
       resultContentEl.textContent = translationText;
     }
 
-    // Apply morph expansion class
+    // Measure exact final card width & height before morphing
+    const { width: targetWidth, height: targetHeight } = measureResultCardSize();
+
+    // Lock inner card to its final inner width during morph so text NEVER squishes or re-wraps
+    if (resultCardEl) {
+      resultCardEl.classList.remove('hidden');
+      resultCardEl.style.width = `${targetWidth - 2}px`;
+    }
+
+    // Keep expanded card comfortably within viewport bounds (animates smoothly with width/height)
+    const liveRect = toolbarEl.getBoundingClientRect();
+    const anchorLeft = parseFloat(toolbarEl.style.left) || Math.round(liveRect.left + liveRect.width / 2);
+    const anchorTop = parseFloat(toolbarEl.style.top) || Math.round(liveRect.top);
+    const targetLeft = clampLeftForWidth(anchorLeft, targetWidth);
+    const targetTop = clampTopForHeight(anchorTop, targetHeight);
+
+    toolbarEl.classList.remove('is-translating', 'morph-settled');
     toolbarEl.classList.add('is-expanded-result');
 
-    // Check if expanded card bottom overflows window, adjust top if needed
-    requestAnimationFrame(() => {
-      const cardRect = toolbarEl.getBoundingClientRect();
-      if (cardRect.bottom > window.innerHeight - 16) {
-        const overflow = cardRect.bottom - (window.innerHeight - 16);
-        const newTop = Math.max(12, cardRect.top - overflow);
-        toolbarEl.style.top = `${newTop}px`;
+    morphContainerTo({
+      width: targetWidth,
+      height: targetHeight,
+      left: targetLeft,
+      top: targetTop,
+      onSettled: () => {
+        if (!isResultShown) return;
+        toolbarEl.classList.add('morph-settled');
+        if (resultCardEl) resultCardEl.style.width = '100%';
+        toolbarEl.style.height = 'auto';
       }
     });
   }

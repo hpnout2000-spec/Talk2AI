@@ -848,6 +848,17 @@ body.genai-fullscreen .genai-fullscreen-placeholder {
   padding: var(--space-2) 0;
 }
 
+.genai-msg.is-deleting {
+  animation: none !important;
+  pointer-events: none !important;
+  overflow: hidden;
+}
+
+.genai-msg.is-deleting .genai-msg-footer {
+  opacity: 0;
+  pointer-events: none !important;
+}
+
 .genai-msg.genai-user {
   flex-direction: row-reverse;
 }

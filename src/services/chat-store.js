@@ -84,6 +84,7 @@ export const chatStore = {
 
     // Clean recovery & summaryChunks normalization
     sessions[characterId].forEach(s => {
+      if ('_isRenaming' in s) delete s._isRenaming;
       if (!s.summaryChunks && s.summary_chunks) {
         s.summaryChunks = s.summary_chunks;
       } else if (!s.summary_chunks && s.summaryChunks) {
@@ -147,6 +148,16 @@ export const chatStore = {
     currentSession = session;
     if (!sessions[characterId]) sessions[characterId] = [];
     sessions[characterId].unshift(session);
+    return session;
+  },
+
+  addSession(session) {
+    if (!session || !session.character_id) return null;
+    const characterId = session.character_id;
+    if (!sessions[characterId]) sessions[characterId] = [];
+    if (!sessions[characterId].some(s => s.id === session.id)) {
+      sessions[characterId].unshift(session);
+    }
     return session;
   },
 
@@ -251,6 +262,7 @@ export const chatStore = {
   async saveSession(session = null) {
     const targetSession = session || currentSession;
     if (!targetSession) return;
+    if ('_isRenaming' in targetSession) delete targetSession._isRenaming;
     targetSession.updated_at = new Date().toISOString();
     if (!targetSession.summaryChunks && targetSession.summary_chunks) {
       targetSession.summaryChunks = targetSession.summary_chunks;

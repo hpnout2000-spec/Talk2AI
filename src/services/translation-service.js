@@ -9,21 +9,74 @@ import { pipeline, env } from '../vendor/transformers.js';
 const baseUrl = (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null')
   ? window.location.origin
   : '';
-
-// Configuration: allow local model assets via HTTP fetch and fast HF mirror fallback
-env.allowLocalModels = true;
-env.allowRemoteModels = true;
-env.localModelPath = baseUrl ? `${baseUrl}/models/` : './models/';
-env.remoteHost = 'https://hf-mirror.com/';
-
-// Point ONNX WASM binaries directly to local vendor directory
 const vendorBase = baseUrl ? `${baseUrl}/vendor/` : './vendor/';
-if (env.backends?.onnx?.wasm) {
-  env.backends.onnx.wasm.proxy = false;
-  env.backends.onnx.wasm.wasmPaths = {
-    mjs: `${vendorBase}ort-wasm-simd-threaded.asyncify.mjs`,
-    wasm: `${vendorBase}ort-wasm-simd-threaded.asyncify.wasm`
+
+// Shared promise queue so embeddings & translation never clobber each other's `env` settings.
+function runWithTransformersEnvLock(fn) {
+  const prev = globalThis.__vibeTransformersEnvLock || Promise.resolve();
+  const next = prev.then(fn, fn);
+  globalThis.__vibeTransformersEnvLock = next.catch(() => {});
+  return next;
+}
+
+// Guard env.fetch against Tauri/SPA servers returning HTTP 200 index.html for missing optional model files
+function ensureSafeTransformersFetch() {
+  if (globalThis.__vibeSafeTransformersFetchInstalled) return;
+  const rawFetch = (typeof env.fetch === 'function' ? env.fetch : globalThis.fetch?.bind(globalThis));
+  if (!rawFetch) return;
+  globalThis.__vibeSafeTransformersFetchInstalled = true;
+  env.fetch = async (input, init) => {
+    const res = await rawFetch(input, init);
+    const url = typeof input === 'string' ? input : (input?.url || '');
+    const ct = (res.headers?.get?.('content-type') || '').toLowerCase();
+    if (res.ok && ct.includes('text/html') && /(\/models\/|\/vendor\/|\.(json|onnx|wasm|mjs|model|txt|jinja)(\?|$))/i.test(url)) {
+      return new Response(null, { status: 404, statusText: 'Not Found (HTML fallback rejected)' });
+    }
+    return res;
   };
+}
+
+async function purgePoisonedHtmlModelCache(modelId) {
+  if (typeof caches === 'undefined') return;
+  try {
+    const cache = await caches.open(env.cacheKey || 'transformers-cache');
+    const keys = await cache.keys();
+    for (const req of keys) {
+      if (!req.url.includes(modelId)) continue;
+      const cached = await cache.match(req);
+      if (!cached) continue;
+      const ct = (cached.headers?.get?.('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) {
+        console.warn('[Translation] Purging corrupted HTML cache entry:', req.url);
+        await cache.delete(req);
+      }
+    }
+  } catch (err) {
+    console.warn('[Translation] Cache inspection skipped:', err);
+  }
+}
+
+function configureTranslationEnv() {
+  ensureSafeTransformersFetch();
+
+  // Allow bundled local models under /models/ with official HuggingFace Hub fallback
+  env.allowLocalModels = true;
+  env.allowRemoteModels = true;
+  env.localModelPath = baseUrl ? `${baseUrl}/models/` : './models/';
+  env.remoteHost = 'https://huggingface.co/';
+
+  // Point ONNX WASM binaries to local vendor directory without overwriting blob URLs already created by ensureWasmLoaded()
+  if (env.backends?.onnx?.wasm) {
+    env.backends.onnx.wasm.proxy = false;
+    const currentPaths = env.backends.onnx.wasm.wasmPaths;
+    const hasBlobMjs = currentPaths && typeof currentPaths === 'object' && String(currentPaths.mjs || '').startsWith('blob:');
+    if (!hasBlobMjs) {
+      env.backends.onnx.wasm.wasmPaths = {
+        mjs: `${vendorBase}ort-wasm-simd-threaded.asyncify.mjs`,
+        wasm: `${vendorBase}ort-wasm-simd-threaded.asyncify.wasm`
+      };
+    }
+  }
 }
 
 const MODEL_EN_RU = 'Xenova/opus-mt-en-ru';
@@ -173,43 +226,30 @@ export const translationService = {
           window.showToast('Translation: Initializing CPU model...', 'info');
         }
 
-        env.allowLocalModels = true;
-        env.allowRemoteModels = true;
-        env.localModelPath = baseUrl ? `${baseUrl}/models/` : './models/';
-        env.remoteHost = 'https://hf-mirror.com/';
-
-        if (env.backends?.onnx?.wasm) {
-          env.backends.onnx.wasm.proxy = false;
-          env.backends.onnx.wasm.wasmPaths = {
-            mjs: `${vendorBase}ort-wasm-simd-threaded.asyncify.mjs`,
-            wasm: `${vendorBase}ort-wasm-simd-threaded.asyncify.wasm`
-          };
-        }
-
         let loaded = null;
         let lastErr = null;
 
-        try {
-          loaded = await pipeline('translation', targetModel, {
-            dtype: 'q8',
-            device: 'wasm'
-          });
-        } catch (err1) {
-          console.warn(`[Translation] Primary load via local/mirror failed:`, err1);
-          lastErr = err1;
+        await runWithTransformersEnvLock(async () => {
+          configureTranslationEnv();
+          await purgePoisonedHtmlModelCache(targetModel);
 
-          // Fallback to official Hugging Face repository
-          try {
-            env.remoteHost = 'https://huggingface.co/';
-            loaded = await pipeline('translation', targetModel, {
-              dtype: 'q8',
-              device: 'wasm'
-            });
-          } catch (err2) {
-            console.warn(`[Translation] HuggingFace fallback failed:`, err2);
-            lastErr = err2;
+          // ONNX Runtime 1.26-dev hits TransposeDQWeightsForMatMulNBits QDQ fusion errors
+          // on quantized Xenova MarianMT models at graphOptimizationLevel 'all'.
+          // 'basic' avoids that pass while keeping constant folding; fall back to 'disabled' if needed.
+          for (const optLevel of ['basic', 'disabled']) {
+            try {
+              loaded = await pipeline('translation', targetModel, {
+                dtype: 'q8',
+                device: 'wasm',
+                session_options: { graphOptimizationLevel: optLevel }
+              });
+              break;
+            } catch (err) {
+              console.warn(`[Translation] Load with graphOptimizationLevel=${optLevel} failed:`, err);
+              lastErr = err;
+            }
           }
-        }
+        });
 
         if (!loaded) {
           throw lastErr || new Error(`Failed to load translation model for ${langPair}`);
