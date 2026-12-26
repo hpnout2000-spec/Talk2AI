@@ -314,61 +314,15 @@
   animation: modalContentClose 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* ─── Stacked Depth Effect ───────────────────────────────────────── */
+/* ─── Modal Window Stacking (No Background Push-Back) ─────────────── */
 
-/* Base transitions for components that participate in stacking */
-.sidebar,
-.main-content,
-.modal-content,
-.side-panel,
-.right-sidebar {
-  --depth: 0;
-  --scale-factor: 1;
-  --y-offset: 0px;
-  --brightness-factor: 1;
-  --blur-amount: 0px;
-
-  transform: scale(var(--scale-factor)) translateY(var(--y-offset)) translateZ(0);
-  filter: blur(var(--blur-amount)) brightness(var(--brightness-factor));
-
-  transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1),
-    filter 0.45s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.35s ease;
-}
-
-/* Background elements that are stacked (sidebar, main-content, right-sidebar, and background modals) */
-.sidebar.ui-stacked,
-.main-content.ui-stacked,
-.side-panel.ui-stacked,
-.right-sidebar.ui-stacked:not(.hidden),
-.modal.ui-stacked .modal-content {
-  --depth: var(--ui-depth, 1);
-  --scale-factor: calc(1 - (var(--depth) * 0.045));
-  --y-offset: calc(var(--depth) * -1.6rem);
-  --brightness-factor: calc(1 - (var(--depth) * 0.16));
-  --blur-amount: calc(var(--depth) * 4px);
-
-  transform: scale(var(--scale-factor)) translateY(var(--y-offset)) translateZ(0) !important;
-  filter: blur(var(--blur-amount)) brightness(var(--brightness-factor)) !important;
-  pointer-events: none !important;
-  user-select: none !important;
-}
-
+/* Background panels stay sharp and stationary when modals open (matches Advanced Settings
+   and preserves Spatial Double-Blur glass rendering); only interaction is blocked. */
 .ui-stacked {
   pointer-events: none !important;
   user-select: none !important;
 }
 
-/* Keep background sharp & unblurred when spatial double-blur modals (e.g. Advanced Settings) are on top */
-body.modal-no-bg-blur .sidebar.ui-stacked,
-body.modal-no-bg-blur .main-content.ui-stacked,
-body.modal-no-bg-blur .side-panel.ui-stacked,
-body.modal-no-bg-blur .right-sidebar.ui-stacked:not(.hidden) {
-  filter: none !important;
-  transform: none !important;
-}
-
-/* Modal backdrop dimming when stacked */
 /* When a modal is stacked in the background behind another modal, hide it cleanly */
 .modal.ui-stacked {
   opacity: 0 !important;

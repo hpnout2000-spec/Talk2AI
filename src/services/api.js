@@ -75,7 +75,11 @@ class RequestQueue {
       item.resolve();
     } finally {
       this.currentActive = null;
-      this.process();
+      if (this.queue.length > 0) {
+        this.process();
+      } else if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('llm-queue-idle'));
+      }
     }
   }
 }
@@ -593,6 +597,7 @@ export const api = {
           top_p: topP,
           top_k: topK,
           repeat_penalty: repPenalty,
+          repetition_penalty: repPenalty,
           presence_penalty: presPenalty,
         };
       } else {
@@ -605,6 +610,7 @@ export const api = {
           top_p: topP,
           top_k: topK,
           repeat_penalty: repPenalty,
+          repetition_penalty: repPenalty,
           presence_penalty: presPenalty,
         };
         if (Array.isArray(options.tools) && options.tools.length > 0) {
@@ -708,15 +714,28 @@ export const api = {
       }
       const dynatempEnabled = options.dynatemp_enabled ?? activeSource.dynatemp_enabled ?? (isGenAI ? settings.genai_dynatemp_enabled : settings.dynatemp_enabled);
       if (dynatempEnabled) {
-        body.dynatemp_range = options.dynatemp_range ?? activeSource.dynatemp_range ?? (isGenAI ? settings.genai_dynatemp_range : settings.dynatemp_range) ?? 0.0;
+        const dynaRange = options.dynatemp_range ?? activeSource.dynatemp_range ?? (isGenAI ? settings.genai_dynatemp_range : settings.dynatemp_range) ?? 0.0;
+        let dynaMin = options.dynatemp_min ?? activeSource.dynatemp_min ?? (isGenAI ? settings.genai_dynatemp_min : settings.dynatemp_min);
+        let dynaMax = options.dynatemp_max ?? activeSource.dynatemp_max ?? (isGenAI ? settings.genai_dynatemp_max : settings.dynatemp_max);
+        if (!(typeof dynaMin === 'number' && typeof dynaMax === 'number' && dynaMin <= dynaMax) || (dynaMin === dynaMax && dynaRange > 0)) {
+          dynaMin = Math.max(0, temp - dynaRange);
+          dynaMax = Math.max(0, temp + dynaRange);
+        }
+        body.dynatemp_range = dynaRange;
+        body.dynatemp_min = dynaMin;
+        body.dynatemp_max = dynaMax;
         body.dynatemp_exponent = options.dynatemp_exponent ?? activeSource.dynatemp_exponent ?? (isGenAI ? settings.genai_dynatemp_exponent : settings.dynatemp_exponent) ?? 1.0;
       }
       const topNSigma = getSamplerOpt('top_n_sigma');
       if (topNSigma !== null) { body.top_n_sigma = topNSigma; body.nsigma = topNSigma; }
       const repPenRangeEnabled = options.rep_pen_range_enabled ?? activeSource.rep_pen_range_enabled ?? (isGenAI ? settings.genai_rep_pen_range_enabled : settings.rep_pen_range_enabled);
       if (repPenRangeEnabled) {
-        body.rep_pen_range = options.rep_pen_range ?? activeSource.rep_pen_range ?? (isGenAI ? settings.genai_rep_pen_range : settings.rep_pen_range) ?? 0;
+        const repPenRangeVal = options.rep_pen_range ?? activeSource.rep_pen_range ?? (isGenAI ? settings.genai_rep_pen_range : settings.rep_pen_range) ?? 0;
+        body.rep_pen_range = repPenRangeVal;
         body.rep_pen_slope = options.rep_pen_slope ?? activeSource.rep_pen_slope ?? (isGenAI ? settings.genai_rep_pen_slope : settings.rep_pen_slope) ?? 1.0;
+        if (repPenRangeVal > 0) {
+          body.penalty_last_n = Math.min(4096, Math.max(0, Math.round(repPenRangeVal)));
+        }
       }
       const minTokens = getSamplerOpt('min_tokens');
       if (minTokens !== null) body.min_tokens = minTokens;
@@ -809,8 +828,15 @@ export const api = {
               }
               const slot = accumulatedToolCalls[idx];
               if (tc.id) slot.id = tc.id;
-              if (tc.function?.name) slot.function.name += tc.function.name;
-              if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
+              if (tc.function?.name) {
+                if (!slot.function.name) slot.function.name = tc.function.name;
+                else if (tc.function.name !== slot.function.name) slot.function.name += tc.function.name;
+              }
+              if (tc.function?.arguments) {
+                slot.function.arguments += typeof tc.function.arguments === 'string'
+                  ? tc.function.arguments
+                  : JSON.stringify(tc.function.arguments);
+              }
             }
             if (options.onToolCallDelta) options.onToolCallDelta(accumulatedToolCalls.filter(Boolean));
           };
@@ -976,8 +1002,15 @@ export const api = {
             }
             const slot = accumulatedToolCalls[idx];
             if (tc.id) slot.id = tc.id;
-            if (tc.function?.name) slot.function.name += tc.function.name;
-            if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
+            if (tc.function?.name) {
+              if (!slot.function.name) slot.function.name = tc.function.name;
+              else if (tc.function.name !== slot.function.name) slot.function.name += tc.function.name;
+            }
+            if (tc.function?.arguments) {
+              slot.function.arguments += typeof tc.function.arguments === 'string'
+                ? tc.function.arguments
+                : JSON.stringify(tc.function.arguments);
+            }
           }
           if (options.onToolCallDelta) options.onToolCallDelta(accumulatedToolCalls.filter(Boolean));
         };
@@ -1627,6 +1660,42 @@ Focus ONLY on what is known or can be directly inferred from the history. Keep t
         return { value: data.tokens.length, precise: true };
       }
     } catch (e) {
+      // Fail silently and try next endpoint
+    }
+
+    // 3. Try TabbyAPI's native /v1/token/encode
+    try {
+      let data = null;
+      const headers = { 'Content-Type': 'application/json' };
+      if (settings.api_key) {
+        headers['Authorization'] = `Bearer ${settings.api_key}`;
+      }
+      if (localSyncService.isClientMode) {
+        const respText = await localSyncService.relayRequest('/v1/token/encode', {
+          method: 'POST',
+          body: { text },
+          stripV1: true,
+          timeoutSecs: 2,
+        });
+        data = JSON.parse(respText);
+      } else {
+        const resp = await fetch(`${baseUrl}/v1/token/encode`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ text }),
+          signal: fetchSignal,
+        });
+        if (resp.ok) data = await resp.json();
+      }
+      if (data) {
+        if (typeof data.length === 'number') {
+          return { value: data.length, precise: true };
+        }
+        if (Array.isArray(data.tokens)) {
+          return { value: data.tokens.length, precise: true };
+        }
+      }
+    } catch (e) {
       // Fail silently and use fallback
     }
 
@@ -1761,8 +1830,10 @@ Focus ONLY on what is known or can be directly inferred from the history. Keep t
           firstData?.context_length,
           firstData?.meta?.n_ctx,
           firstData?.max_context_length,
+          firstData?.parameters?.max_seq_len,
           firstModel?.context_length,
-          firstModel?.meta?.n_ctx
+          firstModel?.meta?.n_ctx,
+          firstModel?.parameters?.max_seq_len
         );
         if (ctx !== null) return ctx;
       }
@@ -1809,25 +1880,35 @@ Focus ONLY on what is known or can be directly inferred from the history. Keep t
     return null;
   },
 
+  isBusy() {
+    return Boolean(appState.isGenerating || (llmQueue && llmQueue.currentActive));
+  },
+
   /**
-   * Fetch current max context length configured in KoboldCpp, Basalt, or llama.cpp
+   * Fetch current max context length configured in KoboldCpp, Basalt, TabbyAPI, or llama.cpp
    * @returns {Promise<number>}
    */
   async getMaxContextLength() {
     const settings = settingsStore.get();
+    const baseUrl = (settings.api_url || 'http://localhost:5001').trim().replace(/\/v1\/?$/, '').replace(/\/+$/, '');
+    const cachedForUrl = (this._cachedMaxContextUrl === baseUrl && this._cachedMaxContextLength > 0)
+      ? this._cachedMaxContextLength
+      : null;
 
     // Safety check: if currently generating, do not request config settings from the LLM backend
-    // to avoid overloading/crashing KoboldCpp. Use local settings fallback.
-    if (appState.isGenerating || (llmQueue && llmQueue.currentActive)) {
-      return settings.prompt_token_limit || 4096;
+    // to avoid overloading/crashing KoboldCpp. Reuse last detected server context before falling back.
+    if (this.isBusy()) {
+      return cachedForUrl || settings.prompt_token_limit || 4096;
     }
 
     const detected = await this.detectMaxContextLength();
     if (detected !== null) {
+      this._cachedMaxContextLength = detected;
+      this._cachedMaxContextUrl = baseUrl;
       return detected;
     }
 
-    return settings.prompt_token_limit || 4096;
+    return cachedForUrl || settings.prompt_token_limit || 4096;
   },
 
   async generateChatName(messages, isCharacterChat = true) {

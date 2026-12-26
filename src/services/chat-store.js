@@ -141,7 +141,6 @@ export const chatStore = {
       persona_id: 'default',
       messages: [],
       ai_comments: [],
-      indicators: { enabled: false, list: [] },
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
@@ -197,10 +196,28 @@ export const chatStore = {
         if (finishReason !== null) {
           msgs[i].finish_reason = finishReason;
         }
+        this.syncActiveSwipe(msgs[i]);
         break;
       }
     }
     targetSession.updated_at = new Date().toISOString();
+  },
+
+  syncActiveSwipe(msg) {
+    if (!msg || !Array.isArray(msg.swipes) || msg.swipes.length === 0) return;
+    const idx = Number.isInteger(msg.swipe_index) ? msg.swipe_index : msg.swipes.length - 1;
+    if (idx < 0 || idx >= msg.swipes.length) return;
+    msg.swipes[idx] = {
+      content: msg.content ?? '',
+      thinking: msg.thinking ?? null,
+      thinking_time: msg.thinking_time || 0,
+      translated_content: msg.translated_content ?? null,
+      show_original: !!msg.show_original,
+      original_text: msg.original_text ?? null,
+      finish_reason: msg.finish_reason ?? null,
+      options: Array.isArray(msg.options) ? [...msg.options] : null,
+      timestamp: msg.timestamp || new Date().toISOString(),
+    };
   },
 
   updateMessage(messageId, updates, session = null) {
@@ -209,6 +226,7 @@ export const chatStore = {
     const msg = targetSession.messages.find(m => m.id === messageId);
     if (msg) {
       Object.assign(msg, updates);
+      this.syncActiveSwipe(msg);
       targetSession.updated_at = new Date().toISOString();
     }
   },
@@ -224,8 +242,9 @@ export const chatStore = {
     });
 
     for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].role === 'assistant') {
+      if (msgs[i].role === 'assistant' && !msgs[i].isBtw) {
         msgs[i].options = options;
+        this.syncActiveSwipe(msgs[i]);
         break;
       }
     }

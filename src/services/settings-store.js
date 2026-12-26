@@ -400,7 +400,9 @@ const DEFAULTS = {
   preserve_thinking: false,
   genai_preserve_thinking: false,
   fix_genai_cache_hit: true,
+  native_tool_calls: false,
   memory_enabled: true,
+  novelty_ledger_enabled: false,
   auto_naming_enabled: false,
   continuous_auto_naming_enabled: false,
   font_size: 15,
@@ -493,6 +495,7 @@ const DEFAULTS = {
   ai_comments_prompt: "Comment on the last action, dialogue, or behavior of the character or user. Be concise, witty, and insightful. Return only the comment itself. use many emojis.",
   genai_response_length: 'default',
   genai_speech_style: 'default',
+  genai_personality: 'default',
   genai_emoji_preferences: 'default',
   genai_assent: 'default',
   genai_duo_suggestions: true,
@@ -538,10 +541,6 @@ const DEFAULTS = {
       content: 'You are a sci-fi Space Opera Game Master. The setting is filled with advanced technologies, space exploration, galactic empires, and high-tech combat.'
     }
   ],
-  indicator_presets: [
-    { id: 'std', name: 'Standard', indicators: ['Trust', 'Fear', 'Anger', 'Happiness', 'Sadness'] },
-    { id: 'romance', name: 'Romantic RP', indicators: ['Affection', 'Lust'] }
-  ],
   comfyui_enabled: false,
   comfyui_enabled_genai: false,
   comfyui_auto_chat: false,
@@ -559,7 +558,6 @@ const DEFAULTS = {
   comfyui_clip_name: 'qwen_3_06b_base.safetensors',
   comfyui_vae_name: 'qwen_image_vae.safetensors',
   comfyui_loras: [],
-  custom_indicator_presets: [],
   active_system_prompt_preset_id: 'default-1',
   system_prompt_presets: [
     {
@@ -736,6 +734,7 @@ export const SETTING_META = {
   auto_translate: { label: 'Auto Translation', type: 'bool' },
   translate_user_messages: { label: 'Translate User Input', type: 'bool' },
   memory_enabled: { label: 'Auto Memory', type: 'bool' },
+  novelty_ledger_enabled: { label: 'Novelty Ledger', type: 'bool' },
   italic_asterisks: { label: 'Italicize Actions (*)', type: 'bool' },
   advanced_animations_blur: { label: 'Advanced animations & blur', type: 'bool' },
   target_language: { label: 'AI Output Language', type: 'string' },
@@ -747,6 +746,7 @@ export const SETTING_META = {
   font_size: { label: 'Font Size (px)', type: 'number' },
   genai_response_length: { label: 'GenAI Response Length', type: 'enum', values: ['short', 'default', 'long'] },
   genai_speech_style: { label: 'GenAI Speech Style', type: 'enum', values: ['default', 'official', '2026_q3'] },
+  genai_personality: { label: 'GenAI Personality', type: 'enum', values: ['default', 'friendly', 'humorous', 'analyst', 'direct', 'cynical', 'angry', 'professional', 'nerdy'] },
   genai_emoji_preferences: { label: 'GenAI Emoji Preferences', type: 'enum', values: ['default', 'more'] },
   genai_assent: { label: 'GenAI Assent', type: 'enum', values: ['default', 'high'] },
   genai_max_tokens: { label: 'GenAI Max Tokens', type: 'number' },

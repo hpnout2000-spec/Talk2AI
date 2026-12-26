@@ -137,7 +137,7 @@ export function initSettingsPanel() {
   if (btnTranslationManual) {
     btnTranslationManual.addEventListener('click', async (e) => {
       e.stopPropagation();
-      const modelRepoUrl = 'https://huggingface.co/Xenova/opus-mt-en-ru/tree/main';
+      const modelRepoUrl = 'https://github.com/mozilla/firefox-translations-models';
       try {
         if (window.__TAURI__?.opener?.openUrl) {
           await window.__TAURI__.opener.openUrl(modelRepoUrl);
@@ -150,7 +150,7 @@ export function initSettingsPanel() {
         window.open(modelRepoUrl, '_blank');
       }
       if (window.showToast) {
-        window.showToast('Opening Xenova/opus-mt-en-ru page on Hugging Face...', 'info');
+        window.showToast('Opening Mozilla Firefox Translations models repository...', 'info');
       }
     });
   }
@@ -167,7 +167,7 @@ export function initSettingsPanel() {
           }
         } else {
           if (window.showToast) {
-            window.showToast('Folder: src/models/Xenova/opus-mt-en-ru/', 'info');
+            window.showToast('Folder: src/models/bergamot/enru/', 'info');
           }
         }
       } catch (err) {
@@ -411,7 +411,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       footer: 'none',
       parent: 'genai',
       flexColumn: true,
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-2.5 2.5M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 2.5 2.5"/><path d="M12 5h8M12 9h6M12 13h8M12 17h6M4 5h8M6 9h6M4 13h8M6 17h6"/></svg>`
+      icon: ''
     },
     'genai-smart-context': {
       title: 'Smart Context',
@@ -420,7 +420,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       footer: 'none',
       parent: 'genai',
       flexColumn: true,
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`
+      icon: ''
     },
     'genai-skills': {
       title: 'Manage Skills',
@@ -429,7 +429,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       footer: 'none',
       parent: 'genai',
       flexColumn: true,
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>`
+      icon: ''
     },
     'genai-web-search': {
       title: 'Web Search',
@@ -438,7 +438,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       footer: 'none',
       parent: 'genai',
       flexColumn: true,
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
+      icon: ''
     },
     storage: {
       title: 'Storage Analyzer',
@@ -1359,6 +1359,7 @@ function loadSettingsToUI() {
     preserveInput.disabled = false;
   }
   checkField('setting-fix-genai-cache-hit', settings.fix_genai_cache_hit !== false);
+  checkField('setting-native-tool-calls', !!(settings.native_tool_calls || settings.genai_tool_calling_mode === 'native'));
   checkField('setting-auto-translate', settings.auto_translate);
   checkField('setting-translate-user', settings.translate_user_messages);
   checkField('setting-italic-asterisks', settings.italic_asterisks);
@@ -1377,6 +1378,7 @@ function loadSettingsToUI() {
   
   setField('setting-genai-response-length', settings.genai_response_length || 'default');
   setField('setting-genai-speech-style', settings.genai_speech_style || 'default');
+  setField('setting-genai-personality', settings.genai_personality || 'default');
   setField('setting-genai-emoji-preferences', settings.genai_emoji_preferences || 'default');
   setField('setting-genai-assent', settings.genai_assent || 'default');
   const speechStyleDropdown = document.getElementById('setting-genai-speech-style');
@@ -1494,6 +1496,8 @@ async function saveSettings() {
     preserve_thinking: getChecked('setting-preserve-thinking'),
     genai_preserve_thinking: getChecked('setting-preserve-thinking'),
     fix_genai_cache_hit: getChecked('setting-fix-genai-cache-hit'),
+    native_tool_calls: getChecked('setting-native-tool-calls'),
+    genai_tool_calling_mode: getChecked('setting-native-tool-calls') ? 'native' : 'prompt_json',
     auto_translate: getChecked('setting-auto-translate'),
     translate_user_messages: getChecked('setting-translate-user'),
     italic_asterisks: getChecked('setting-italic-asterisks'),
@@ -1509,6 +1513,7 @@ async function saveSettings() {
     summary_chunk_size: parseInt(getVal('setting-summary-chunk-size')) || 10,
     genai_response_length: getVal('setting-genai-response-length'),
     genai_speech_style: getVal('setting-genai-speech-style'),
+    genai_personality: getVal('setting-genai-personality'),
     genai_emoji_preferences: getVal('setting-genai-emoji-preferences'),
     genai_assent: getVal('setting-genai-assent'),
     genai_duo_suggestions: getChecked('setting-genai-duo-suggestions'),
@@ -2316,14 +2321,14 @@ function initLocalNetworkSection() {
           item.innerHTML = `
             <div class="device-info">
               <span class="device-name" title="${escapeHtml(d.name)}">${escapeHtml(d.name)}</span>
-              <span class="device-meta">IP: ${d.ip || 'â€”'} Â· Last seen: ${lastSeenStr}</span>
+              <span class="device-meta">IP: ${d.ip || '—'} · Last seen: ${lastSeenStr}</span>
             </div>
             <div class="device-actions">
               <label class="device-toggle-label">
                 <input type="checkbox" class="device-allow-checkbox" ${d.allowed_without_key ? 'checked' : ''} />
                 <span>Allow without key</span>
               </label>
-              <button class="btn-device-remove" title="Remove device">ðŸ—‘ï¸</button>
+              <button class="btn-device-remove" type="button" title="Remove device" aria-label="Remove device"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 14px; height: 14px;"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path></svg></button>
             </div>
           `;
           
@@ -2377,7 +2382,7 @@ function initLocalNetworkSection() {
       }
       if (hostStatusText) {
         const n = status.client_count || 0;
-        hostStatusText.textContent = `Hosting Â· ${n} client${n !== 1 ? 's' : ''} connected`;
+        hostStatusText.textContent = `Hosting · ${n} client${n !== 1 ? 's' : ''} connected`;
       }
       if (btnStartHosting) btnStartHosting.style.display = 'none';
       if (btnStopHosting)  btnStopHosting.style.display = '';
@@ -2439,16 +2444,16 @@ function initLocalNetworkSection() {
   if (btnStartHosting) {
     btnStartHosting.addEventListener('click', async () => {
       btnStartHosting.disabled = true;
-      btnStartHosting.textContent = 'â³ Startingâ€¦';
+      btnStartHosting.textContent = 'Starting…';
       try {
         const result = await invoke('start_host_server');
         updateHostUI({ running: true, ...result, client_count: 0 });
-        showToast('ðŸŒ Hosting started! Share the key with other devices.');
+        showToast('Hosting started. Share the key with other devices.');
       } catch (err) {
-        showToast(`âŒ Failed to start server: ${err}`, 'error');
+        showToast(`Failed to start server: ${err}`, 'error');
       } finally {
         btnStartHosting.disabled = false;
-        btnStartHosting.textContent = 'â–¶ Start Hosting';
+        btnStartHosting.textContent = 'Start Hosting';
       }
     });
   }
@@ -2483,8 +2488,8 @@ function initLocalNetworkSection() {
   if (btnDiscover) {
     btnDiscover.addEventListener('click', async () => {
       btnDiscover.disabled = true;
-      btnDiscover.textContent = 'â³ Scanningâ€¦';
-      setSyncStatus('Scanning local network (4s)â€¦', 'loading');
+      btnDiscover.textContent = 'Scanning…';
+      setSyncStatus('Scanning local network (4s)…', 'loading');
       discoveryArea.style.display = 'none';
       discoveryChips.innerHTML = '';
 
@@ -2501,7 +2506,7 @@ function initLocalNetworkSection() {
             });
             discoveryChips.appendChild(chip);
           });
-          setSyncStatus(`Found ${hosts.length} host${hosts.length > 1 ? 's' : ''} â€” click to auto-fill`, 'success');
+          setSyncStatus(`Found ${hosts.length} host${hosts.length > 1 ? 's' : ''} — click to auto-fill`, 'success');
         } else {
           setSyncStatus('No hosts found. Make sure the host PC is running the app with Hosting active.', 'error');
         }
@@ -2509,7 +2514,7 @@ function initLocalNetworkSection() {
         setSyncStatus(`Discovery error: ${err}`, 'error');
       } finally {
         btnDiscover.disabled = false;
-        btnDiscover.textContent = 'ðŸ” Discover';
+        btnDiscover.textContent = 'Discover';
       }
     });
   }
@@ -2530,22 +2535,22 @@ function initLocalNetworkSection() {
       const port = parseInt(parts[1] || '8765', 10);
 
       btnConnect.disabled = true;
-      btnConnect.textContent = 'â³ Connectingâ€¦';
-      setSyncStatus('Connectingâ€¦', 'loading');
+      btnConnect.textContent = 'Connecting…';
+      setSyncStatus('Connecting…', 'loading');
 
       const result = await localSyncService.connectToHost(ip, port, key);
       if (result.ok) {
-        setSyncStatus('âœ“ Connected! Click "Sync Now" to import host data.', 'success');
+        setSyncStatus('Connected. Click "Sync Now" to import host data.', 'success');
         updateClientUI();
-        showToast('ðŸ”— Connected to host via local network!');
+        showToast('Connected to host via local network.');
       } else if (result.status === 'pending') {
-        setSyncStatus('â³ Approval required. Please authorize this device under "Paired / Pending Devices" on the Host PC settings.', 'loading');
+        setSyncStatus('Approval required. Please authorize this device under "Paired / Pending Devices" on the Host PC settings.', 'loading');
       } else {
-        setSyncStatus(`âœ— ${result.error}`, 'error');
+        setSyncStatus(result.error, 'error');
       }
 
       btnConnect.disabled = false;
-      btnConnect.textContent = 'ðŸ”— Connect';
+      btnConnect.textContent = 'Connect';
     });
   }
 
@@ -2553,21 +2558,21 @@ function initLocalNetworkSection() {
   if (btnSyncNow) {
     btnSyncNow.addEventListener('click', async () => {
       btnSyncNow.disabled = true;
-      btnSyncNow.textContent = 'â³ Syncingâ€¦';
-      setSyncStatus('Fetching data from hostâ€¦', 'loading');
+      btnSyncNow.textContent = 'Syncing…';
+      setSyncStatus('Fetching data from host…', 'loading');
 
       const result = await localSyncService.syncFromHost();
       if (result.ok) {
-        setSyncStatus('âœ“ Sync complete! Refresh app to see all data.', 'success');
-        showToast('â†» Sync complete!');
+        setSyncStatus('Sync complete. Refresh app to see all data.', 'success');
+        showToast('Sync complete.');
         // Trigger app refresh
         window.dispatchEvent(new CustomEvent('local-sync-applied'));
       } else {
-        setSyncStatus(`âœ— Sync failed: ${result.error}`, 'error');
+        setSyncStatus(`Sync failed: ${result.error}`, 'error');
       }
 
       btnSyncNow.disabled = false;
-      btnSyncNow.textContent = 'â†» Sync Now';
+      btnSyncNow.textContent = 'Sync Now';
     });
   }
 
@@ -2578,7 +2583,7 @@ function initLocalNetworkSection() {
       localSyncService.clearPersisted();
       updateClientUI();
       setSyncStatus('Disconnected. Using direct LLM connection.', '');
-      showToast('ðŸ”Œ Disconnected from host.');
+      showToast('Disconnected from host.');
       if (hostAddrInput) hostAddrInput.value = '';
       if (clientKeyInput) clientKeyInput.value = '';
     });

@@ -86,18 +86,6 @@ pub struct AiComment {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct Indicator {
-    pub name: String,
-    pub value: i32,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct ChatIndicators {
-    pub enabled: bool,
-    pub list: Vec<Indicator>,
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ChatMessage {
     pub id: String,
     pub role: String,
@@ -130,8 +118,6 @@ pub struct ChatSession {
     pub persona_id: Option<String>,
     #[serde(default)]
     pub ai_comments: Vec<AiComment>,
-    #[serde(default)]
-    pub indicators: Option<ChatIndicators>,
     #[serde(default, alias = "summaryChunks")]
     pub summary_chunks: Option<Vec<serde_json::Value>>,
 }
@@ -549,6 +535,9 @@ fn build_sync_bundle() -> serde_json::Value {
     // 4. GenAI Memories
     let memories = read_dir_json_files_stem(app_dir.join("memory"));
 
+    // 4b. Novelty Ledgers (per character)
+    let novelty_ledgers = read_dir_json_files_stem(app_dir.join("novelty_ledger"));
+
     // 5. GenAI History
     let genai_history_str = fs::read_to_string(app_dir.join("genai_history.json")).unwrap_or_default();
     let genai_history: serde_json::Value = serde_json::from_str(&genai_history_str).unwrap_or(serde_json::Value::Null);
@@ -602,6 +591,7 @@ fn build_sync_bundle() -> serde_json::Value {
         "characters": characters,
         "chats": chats_map,
         "memories": memories,
+        "novelty_ledgers": novelty_ledgers,
         "genai_history": genai_history,
         "games_state": games_state,
         "groups": groups,
@@ -855,6 +845,8 @@ async fn route_delete_character(
     if chats_dir.exists() { let _ = fs::remove_dir_all(&chats_dir); }
     let mem = get_app_dir().join("memory").join(format!("{}.json", id));
     if mem.exists() { let _ = fs::remove_file(&mem); }
+    let ledger = get_app_dir().join("novelty_ledger").join(format!("{}.json", id));
+    if ledger.exists() { let _ = fs::remove_file(&ledger); }
     let rev = bump_host_revision();
     use tauri::Emitter;
     let _ = s.app_handle.emit("host-data-updated", ());
@@ -902,6 +894,32 @@ async fn route_push_memory(
         return (StatusCode::BAD_REQUEST, "Missing character_id or data").into_response();
     }
     match save_memory(char_id, data.to_string()) {
+        Ok(_) => {
+            let rev = get_host_revision();
+            use tauri::Emitter;
+            let _ = s.app_handle.emit("host-data-updated", ());
+            Json(serde_json::json!({"ok": true, "revision": rev})).into_response()
+        },
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+async fn route_push_novelty_ledger(
+    Query(q): Query<KeyQuery>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    State(s): State<AxumState>,
+    Json(payload): Json<serde_json::Value>,
+) -> Response {
+    if !check_auth(&q, &headers, addr.ip().to_string(), &s) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let char_id = payload["character_id"].as_str().unwrap_or("").to_string();
+    let data = payload["data"].as_str().unwrap_or("");
+    if char_id.is_empty() || data.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Missing character_id or data").into_response();
+    }
+    match save_novelty_ledger(char_id, data.to_string()) {
         Ok(_) => {
             let rev = get_host_revision();
             use tauri::Emitter;
@@ -1083,6 +1101,7 @@ async fn start_host_server(
         .route("/push/character", delete(route_delete_character))
         .route("/push/genai_history", post(route_push_genai_history))
         .route("/push/memory", post(route_push_memory))
+        .route("/push/novelty_ledger", post(route_push_novelty_ledger))
         .route("/push/genai_memories", post(route_push_genai_memories))
         .route("/push/lorebook", post(route_push_lorebook))
         .route("/push/lorebook", delete(route_delete_lorebook))
@@ -1416,10 +1435,14 @@ fn delete_character(id: String) -> Result<(), String> {
     if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
-    // Also delete associated memory and chats
+    // Also delete associated memory, novelty ledger, and chats
     let mem_path = get_app_dir().join("memory").join(format!("{}.json", id));
     if mem_path.exists() {
         fs::remove_file(&mem_path).ok();
+    }
+    let ledger_path = get_app_dir().join("novelty_ledger").join(format!("{}.json", id));
+    if ledger_path.exists() {
+        fs::remove_file(&ledger_path).ok();
     }
     let chats_dir = get_app_dir().join("chats").join(&id);
     if chats_dir.exists() {
@@ -1456,6 +1479,42 @@ fn load_memory(character_id: String) -> Result<String, String> {
             entries: Vec::new(),
         };
         serde_json::to_string(&empty).map_err(|e| e.to_string())
+    }
+}
+
+// ─── Novelty Ledger Commands ────────────────────────────────────────
+
+#[tauri::command]
+fn save_novelty_ledger(character_id: String, data: String) -> Result<(), String> {
+    if character_id.is_empty() || character_id.contains('/') || character_id.contains('\\') || character_id.contains("..") {
+        return Err("Invalid character_id".to_string());
+    }
+    let ledger_val: serde_json::Value = serde_json::from_str(&data).map_err(|e| format!("Invalid JSON: {}", e))?;
+    let dir = get_app_dir().join("novelty_ledger");
+    ensure_dir(&dir);
+    let path = dir.join(format!("{}.json", character_id));
+    let pretty_str = serde_json::to_string_pretty(&ledger_val).unwrap_or(data);
+    fs::write(&path, pretty_str).map_err(|e| e.to_string())?;
+    bump_host_revision();
+    Ok(())
+}
+
+#[tauri::command]
+fn load_novelty_ledger(character_id: String) -> Result<String, String> {
+    if character_id.is_empty() || character_id.contains('/') || character_id.contains('\\') || character_id.contains("..") {
+        return Err("Invalid character_id".to_string());
+    }
+    let dir = get_app_dir().join("novelty_ledger");
+    ensure_dir(&dir);
+    let path = dir.join(format!("{}.json", character_id));
+    if path.exists() {
+        fs::read_to_string(&path).map_err(|e| e.to_string())
+    } else {
+        Ok(serde_json::json!({
+            "character_id": character_id,
+            "updated_at": "1970-01-01T00:00:00.000Z",
+            "entries": []
+        }).to_string())
     }
 }
 
@@ -1804,9 +1863,8 @@ fn open_skills_folder() -> Result<(), String> {
 
 #[tauri::command]
 fn open_models_folder() -> Result<String, String> {
-    let dir = get_app_dir().join("models").join("Xenova").join("opus-mt-en-ru");
-    let onnx_dir = dir.join("onnx");
-    ensure_dir(&onnx_dir);
+    let dir = get_app_dir().join("models").join("bergamot").join("enru");
+    ensure_dir(&dir);
 
     #[cfg(target_os = "windows")]
     {
@@ -1835,31 +1893,22 @@ fn open_models_folder() -> Result<String, String> {
 
 #[tauri::command]
 fn check_local_model_exists(lang_pair: String) -> Result<bool, String> {
-    let folder_name = if lang_pair == "ru-en" { "opus-mt-ru-en" } else { "opus-mt-en-ru" };
-    let app_dir = get_app_dir();
-    let dir = app_dir.join("models").join("Xenova").join(folder_name);
-    let config = dir.join("config.json");
-    let enc = dir.join("onnx").join("encoder_model_quantized.onnx");
-    let dec = dir.join("onnx").join("decoder_model_merged_quantized.onnx");
+    let (folder_name, model_file, vocab_file) = if lang_pair == "ru-en" {
+        ("ruen", "model.ruen.intgemm.alphas.bin", "vocab.ruen.spm")
+    } else {
+        ("enru", "model.enru.intgemm.alphas.bin", "vocab.enru.spm")
+    };
 
-    if config.exists() && enc.exists() && dec.exists() {
-        return Ok(true);
-    }
+    let candidates = [
+        get_app_dir().join("models").join("bergamot").join(folder_name),
+        std::env::current_dir().unwrap_or_default().join("models").join("bergamot").join(folder_name),
+        std::env::current_dir().unwrap_or_default().join("src").join("models").join("bergamot").join(folder_name),
+    ];
 
-    let cwd_dir = std::env::current_dir().unwrap_or_default().join("models").join("Xenova").join(folder_name);
-    let cwd_config = cwd_dir.join("config.json");
-    let cwd_enc = cwd_dir.join("onnx").join("encoder_model_quantized.onnx");
-    let cwd_dec = cwd_dir.join("onnx").join("decoder_model_merged_quantized.onnx");
-    if cwd_config.exists() && cwd_enc.exists() && cwd_dec.exists() {
-        return Ok(true);
-    }
-
-    let src_dir = std::env::current_dir().unwrap_or_default().join("src").join("models").join("Xenova").join(folder_name);
-    let src_config = src_dir.join("config.json");
-    let src_enc = src_dir.join("onnx").join("encoder_model_quantized.onnx");
-    let src_dec = src_dir.join("onnx").join("decoder_model_merged_quantized.onnx");
-    if src_config.exists() && src_enc.exists() && src_dec.exists() {
-        return Ok(true);
+    for dir in candidates {
+        if dir.join(model_file).exists() && dir.join(vocab_file).exists() {
+            return Ok(true);
+        }
     }
 
     Ok(false)
@@ -1867,20 +1916,17 @@ fn check_local_model_exists(lang_pair: String) -> Result<bool, String> {
 
 #[tauri::command]
 fn read_model_file(lang_pair: String, filename: String) -> Result<Vec<u8>, String> {
-    let folder_name = if lang_pair == "ru-en" { "opus-mt-ru-en" } else { "opus-mt-en-ru" };
-    let app_path = get_app_dir().join("models").join("Xenova").join(folder_name).join(&filename);
-    if app_path.exists() {
-        return fs::read(&app_path).map_err(|e| e.to_string());
-    }
+    let folder_name = if lang_pair == "ru-en" { "ruen" } else { "enru" };
+    let candidates = [
+        get_app_dir().join("models").join("bergamot").join(folder_name).join(&filename),
+        std::env::current_dir().unwrap_or_default().join("models").join("bergamot").join(folder_name).join(&filename),
+        std::env::current_dir().unwrap_or_default().join("src").join("models").join("bergamot").join(folder_name).join(&filename),
+    ];
 
-    let cwd_path = std::env::current_dir().unwrap_or_default().join("models").join("Xenova").join(folder_name).join(&filename);
-    if cwd_path.exists() {
-        return fs::read(&cwd_path).map_err(|e| e.to_string());
-    }
-
-    let src_path = std::env::current_dir().unwrap_or_default().join("src").join("models").join("Xenova").join(folder_name).join(&filename);
-    if src_path.exists() {
-        return fs::read(&src_path).map_err(|e| e.to_string());
+    for path in candidates {
+        if path.exists() {
+            return fs::read(&path).map_err(|e| e.to_string());
+        }
     }
 
     Err(format!("File not found: {}", filename))
@@ -2863,6 +2909,8 @@ pub fn run() {
             delete_character,
             save_memory,
             load_memory,
+            save_novelty_ledger,
+            load_novelty_ledger,
             save_chat,
             load_chats,
             delete_chat,

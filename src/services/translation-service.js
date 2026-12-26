@@ -1,181 +1,160 @@
 /* ════════════════════════════════════════════════════════════════════
-   Offline Translation Service — Ultra-lightweight CPU NMT
-   Uses Transformers.js + MarianMT (opus-mt-en-ru / opus-mt-ru-en)
-   Zero LLM prefill delay, runs in-process with minimal RAM footprint.
+   Offline Translation Service — Firefox Translations (Bergamot WASM v3.0)
+   100% local, offline, uncensored CPU neural translation (Mozilla v2.1 EN↔RU).
+   Runs inside a dedicated Web Worker — zero UI freeze & zero conflict with
+   Transformers.js embeddings.
    ════════════════════════════════════════════════════════════════════ */
 
-import { pipeline, env } from '../vendor/transformers.js';
-
-const baseUrl = (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null')
-  ? window.location.origin
-  : '';
-const vendorBase = baseUrl ? `${baseUrl}/vendor/` : './vendor/';
-
-// Shared promise queue so embeddings & translation never clobber each other's `env` settings.
-function runWithTransformersEnvLock(fn) {
-  const prev = globalThis.__vibeTransformersEnvLock || Promise.resolve();
-  const next = prev.then(fn, fn);
-  globalThis.__vibeTransformersEnvLock = next.catch(() => {});
-  return next;
-}
-
-// Guard env.fetch against Tauri/SPA servers returning HTTP 200 index.html for missing optional model files
-function ensureSafeTransformersFetch() {
-  if (globalThis.__vibeSafeTransformersFetchInstalled) return;
-  const rawFetch = (typeof env.fetch === 'function' ? env.fetch : globalThis.fetch?.bind(globalThis));
-  if (!rawFetch) return;
-  globalThis.__vibeSafeTransformersFetchInstalled = true;
-  env.fetch = async (input, init) => {
-    const res = await rawFetch(input, init);
-    const url = typeof input === 'string' ? input : (input?.url || '');
-    const ct = (res.headers?.get?.('content-type') || '').toLowerCase();
-    if (res.ok && ct.includes('text/html') && /(\/models\/|\/vendor\/|\.(json|onnx|wasm|mjs|model|txt|jinja)(\?|$))/i.test(url)) {
-      return new Response(null, { status: 404, statusText: 'Not Found (HTML fallback rejected)' });
-    }
-    return res;
-  };
-}
-
-async function purgePoisonedHtmlModelCache(modelId) {
-  if (typeof caches === 'undefined') return;
-  try {
-    const cache = await caches.open(env.cacheKey || 'transformers-cache');
-    const keys = await cache.keys();
-    for (const req of keys) {
-      if (!req.url.includes(modelId)) continue;
-      const cached = await cache.match(req);
-      if (!cached) continue;
-      const ct = (cached.headers?.get?.('content-type') || '').toLowerCase();
-      if (ct.includes('text/html')) {
-        console.warn('[Translation] Purging corrupted HTML cache entry:', req.url);
-        await cache.delete(req);
-      }
-    }
-  } catch (err) {
-    console.warn('[Translation] Cache inspection skipped:', err);
-  }
-}
-
-function configureTranslationEnv() {
-  ensureSafeTransformersFetch();
-
-  // Allow bundled local models under /models/ with official HuggingFace Hub fallback
-  env.allowLocalModels = true;
-  env.allowRemoteModels = true;
-  env.localModelPath = baseUrl ? `${baseUrl}/models/` : './models/';
-  env.remoteHost = 'https://huggingface.co/';
-
-  // Point ONNX WASM binaries to local vendor directory without overwriting blob URLs already created by ensureWasmLoaded()
-  if (env.backends?.onnx?.wasm) {
-    env.backends.onnx.wasm.proxy = false;
-    const currentPaths = env.backends.onnx.wasm.wasmPaths;
-    const hasBlobMjs = currentPaths && typeof currentPaths === 'object' && String(currentPaths.mjs || '').startsWith('blob:');
-    if (!hasBlobMjs) {
-      env.backends.onnx.wasm.wasmPaths = {
-        mjs: `${vendorBase}ort-wasm-simd-threaded.asyncify.mjs`,
-        wasm: `${vendorBase}ort-wasm-simd-threaded.asyncify.wasm`
-      };
-    }
-  }
-}
-
-const MODEL_EN_RU = 'Xenova/opus-mt-en-ru';
-const MODEL_RU_EN = 'Xenova/opus-mt-ru-en';
-
-let enRuPipeline = null;
-let ruEnPipeline = null;
-let initPromises = {
+// One dedicated Web Worker per language direction (matches Firefox's architecture)
+// so each Bergamot WASM heap stays clean, isolated, and never runs out of memory.
+const workers = {
   'en-ru': null,
-  'ru-en': null
+  'ru-en': null,
+};
+let nextRequestId = 1;
+const pendingByPair = {
+  'en-ru': new Map(),
+  'ru-en': new Map(),
 };
 
-// In-memory fallback flags in case browser localStorage quota is exceeded (5MB limit)
-let isEnRuInstalledMemory = false;
-let isRuEnInstalledMemory = false;
+const loadedPairs = {
+  'en-ru': false,
+  'ru-en': false,
+};
 
-/**
- * Safe localStorage setter that never throws QuotaExceededError
- */
+const initPromises = {
+  'en-ru': null,
+  'ru-en': null,
+};
+
+// In-memory fallback flags in case browser localStorage quota is exceeded
+const installedMemory = {
+  'en-ru': false,
+  'ru-en': false,
+};
+
 function safeSetStorage(key, value) {
   try {
     localStorage.setItem(key, value);
   } catch (e) {
-    console.warn(`[Translation] localStorage quota exceeded or unavailable for ${key}. Falling back to in-memory state:`, e);
+    console.warn(`[Translation] localStorage unavailable for ${key}:`, e);
   }
 }
 
-/**
- * Safe localStorage getter
- */
 function safeGetStorage(key) {
   try {
     return localStorage.getItem(key);
-  } catch (e) {
+  } catch {
     return null;
   }
 }
 
+function getWorker(langPair) {
+  const pair = langPair === 'ru-en' ? 'ru-en' : 'en-ru';
+  if (workers[pair]) return workers[pair];
+  const workerUrl = new URL('../workers/bergamot-translation-worker.js', import.meta.url);
+  const w = new Worker(workerUrl);
+
+  w.onmessage = (event) => {
+    const { id, ok, translation, error } = event.data || {};
+    const pending = pendingByPair[pair];
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    if (ok) {
+      entry.resolve({ translation });
+    } else {
+      entry.reject(new Error(error || 'Bergamot translation error'));
+    }
+  };
+
+  w.onerror = (err) => {
+    const msg = err?.message || 'Bergamot worker crashed';
+    console.error(`[Translation Worker Error (${pair})]`, err);
+    const pending = pendingByPair[pair];
+    for (const [, entry] of pending.entries()) {
+      entry.reject(new Error(msg));
+    }
+    pending.clear();
+    loadedPairs[pair] = false;
+    workers[pair] = null;
+  };
+
+  workers[pair] = w;
+  return w;
+}
+
+function callWorker(langPair, payload) {
+  const pair = langPair === 'ru-en' ? 'ru-en' : 'en-ru';
+  return new Promise((resolve, reject) => {
+    const id = nextRequestId++;
+    pendingByPair[pair].set(id, { resolve, reject });
+    try {
+      getWorker(pair).postMessage({ id, langPair: pair, ...payload });
+    } catch (err) {
+      pendingByPair[pair].delete(id);
+      reject(err);
+    }
+  });
+}
+
 export const translationService = {
+  lastInitError: null,
+
   /**
-   * Check if a specific translation model pipeline is loaded in RAM
+   * Check if a specific translation model is loaded in Worker WASM RAM
    */
   isModelLoaded(langPair = 'en-ru') {
-    return langPair === 'ru-en' ? !!ruEnPipeline : !!enRuPipeline;
+    return !!loadedPairs[langPair === 'ru-en' ? 'ru-en' : 'en-ru'];
   },
 
   /**
    * Fast synchronous check from memory flags or localStorage
    */
   isModelInstalledSync(langPair = 'en-ru') {
-    if (langPair === 'ru-en') {
-      if (isRuEnInstalledMemory || !!ruEnPipeline) return true;
-      return safeGetStorage('translation_model_ru_en_installed') === 'true';
-    } else {
-      if (isEnRuInstalledMemory || !!enRuPipeline) return true;
-      return safeGetStorage('translation_model_installed') === 'true';
-    }
+    const pair = langPair === 'ru-en' ? 'ru-en' : 'en-ru';
+    if (installedMemory[pair] || loadedPairs[pair]) return true;
+    const key = pair === 'ru-en' ? 'translation_bergamot_ru_en_installed' : 'translation_bergamot_en_ru_installed';
+    return safeGetStorage(key) === 'true';
   },
 
-  lastInitError: null,
-
   /**
-   * Lightweight check: checks memory, localStorage, web assets, and Tauri disk
-   * Never passes large binaries over IPC to avoid freezing WebView2.
+   * Lightweight check: verifies bundled local Bergamot model files or Tauri disk
    * @param {'en-ru' | 'ru-en'} langPair
    * @returns {Promise<boolean>}
    */
   async checkInstalled(langPair = 'en-ru') {
-    if (this.isModelLoaded(langPair)) return true;
-    if (this.isModelInstalledSync(langPair)) return true;
+    const pair = langPair === 'ru-en' ? 'ru-en' : 'en-ru';
+    if (this.isModelLoaded(pair)) return true;
+    if (this.isModelInstalledSync(pair)) return true;
 
-    const modelFolder = langPair === 'ru-en' ? 'opus-mt-ru-en' : 'opus-mt-en-ru';
-    const key = langPair === 'ru-en' ? 'translation_model_ru_en_installed' : 'translation_model_installed';
+    const folder = pair === 'ru-en' ? 'ruen' : 'enru';
+    const vocabFile = pair === 'ru-en' ? 'vocab.ruen.spm' : 'vocab.enru.spm';
+    const key = pair === 'ru-en' ? 'translation_bergamot_ru_en_installed' : 'translation_bergamot_en_ru_installed';
 
-    // 1. Check web assets (served directly via HTTP fetch from src/models)
-    for (const prefix of ['./models/Xenova/', '/models/Xenova/', 'models/Xenova/']) {
+    // 1. Check bundled web assets (served directly from src/models/bergamot/)
+    for (const prefix of ['./models/bergamot/', '/models/bergamot/', 'models/bergamot/']) {
       try {
-        const res = await fetch(`${prefix}${modelFolder}/config.json`, { method: 'GET' });
-        if (res.ok || res.status === 200 || res.status === 206) {
-          if (langPair === 'ru-en') isRuEnInstalledMemory = true;
-          else isEnRuInstalledMemory = true;
+        const res = await fetch(`${prefix}${folder}/${vocabFile}`, { method: 'GET' });
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (res.ok && !ct.includes('text/html')) {
+          installedMemory[pair] = true;
           safeSetStorage(key, 'true');
-          console.log(`[Translation] Detected local model assets at ${prefix}${modelFolder}`);
+          console.log(`[Translation] Detected local Firefox Translations (Bergamot) model at ${prefix}${folder}`);
           return true;
         }
-      } catch (e) {
+      } catch {
         // Continue checking
       }
     }
 
-    // 2. Check Tauri disk status (simple boolean check, zero data overhead)
+    // 2. Check Tauri disk status
     if (window.__TAURI_INTERNALS__?.invoke) {
       try {
-        const exists = await window.__TAURI_INTERNALS__.invoke('check_local_model_exists', { langPair });
+        const exists = await window.__TAURI_INTERNALS__.invoke('check_local_model_exists', { langPair: pair });
         if (exists) {
-          if (langPair === 'ru-en') isRuEnInstalledMemory = true;
-          else isEnRuInstalledMemory = true;
+          installedMemory[pair] = true;
           safeSetStorage(key, 'true');
-          console.log(`[Translation] Detected offline model on disk for ${langPair}`);
           return true;
         }
       } catch (e) {
@@ -202,72 +181,34 @@ export const translationService = {
   },
 
   /**
-   * Download and initialize the translation pipeline
+   * Initialize the Bergamot WASM model for the requested language pair
    * @param {boolean} showToasts
    * @param {'en-ru' | 'ru-en'} langPair
    */
   async init(showToasts = true, langPair = 'en-ru') {
-    const targetModel = langPair === 'ru-en' ? MODEL_RU_EN : MODEL_EN_RU;
-    const currentPipeline = langPair === 'ru-en' ? ruEnPipeline : enRuPipeline;
+    const pair = langPair === 'ru-en' ? 'ru-en' : 'en-ru';
+    if (loadedPairs[pair]) return true;
+    if (initPromises[pair]) return initPromises[pair];
 
-    if (currentPipeline) return true;
-
-    // Reuse in-flight initialization promise to prevent race conditions
-    if (initPromises[langPair]) {
-      return initPromises[langPair];
-    }
-
-    initPromises[langPair] = (async () => {
+    initPromises[pair] = (async () => {
       try {
         this.lastInitError = null;
-        console.log(`[Translation] Initializing CPU pipeline for ${targetModel}...`);
+        console.log(`[Translation] Initializing Firefox Translations (Bergamot v2.1) for ${pair}...`);
 
         if (showToasts && window.showToast) {
-          window.showToast('Translation: Initializing CPU model...', 'info');
+          window.showToast('Translation: Loading Firefox Translations model...', 'info');
         }
 
-        let loaded = null;
-        let lastErr = null;
+        await callWorker(pair, { type: 'init' });
 
-        await runWithTransformersEnvLock(async () => {
-          configureTranslationEnv();
-          await purgePoisonedHtmlModelCache(targetModel);
+        loadedPairs[pair] = true;
+        installedMemory[pair] = true;
+        const key = pair === 'ru-en' ? 'translation_bergamot_ru_en_installed' : 'translation_bergamot_en_ru_installed';
+        safeSetStorage(key, 'true');
 
-          // ONNX Runtime 1.26-dev hits TransposeDQWeightsForMatMulNBits QDQ fusion errors
-          // on quantized Xenova MarianMT models at graphOptimizationLevel 'all'.
-          // 'basic' avoids that pass while keeping constant folding; fall back to 'disabled' if needed.
-          for (const optLevel of ['basic', 'disabled']) {
-            try {
-              loaded = await pipeline('translation', targetModel, {
-                dtype: 'q8',
-                device: 'wasm',
-                session_options: { graphOptimizationLevel: optLevel }
-              });
-              break;
-            } catch (err) {
-              console.warn(`[Translation] Load with graphOptimizationLevel=${optLevel} failed:`, err);
-              lastErr = err;
-            }
-          }
-        });
-
-        if (!loaded) {
-          throw lastErr || new Error(`Failed to load translation model for ${langPair}`);
-        }
-
-        if (langPair === 'ru-en') {
-          ruEnPipeline = loaded;
-          isRuEnInstalledMemory = true;
-          safeSetStorage('translation_model_ru_en_installed', 'true');
-        } else {
-          enRuPipeline = loaded;
-          isEnRuInstalledMemory = true;
-          safeSetStorage('translation_model_installed', 'true');
-        }
-
-        console.log(`[Translation] Model ${targetModel} loaded and ready on CPU.`);
+        console.log(`[Translation] Bergamot model (${pair}) loaded and ready.`);
         window.dispatchEvent(new CustomEvent('translation-model-status-changed', {
-          detail: { langPair, status: 'ready' }
+          detail: { langPair: pair, status: 'ready' },
         }));
 
         if (showToasts && window.showToast) {
@@ -275,25 +216,25 @@ export const translationService = {
         }
         return true;
       } catch (err) {
-        console.error(`[Translation] Initialization failed for ${targetModel}:`, err);
+        console.error(`[Translation] Bergamot initialization failed for ${pair}:`, err);
         const errMsg = (err && typeof err === 'object')
           ? (err.message || err.toString())
           : String(err || 'Unknown error');
         this.lastInitError = new Error(errMsg);
         if (showToasts && window.showToast) {
-          window.showToast(`Translation: ${errMsg.substring(0, 80)}`, 'error');
+          window.showToast(`Translation: ${errMsg.substring(0, 90)}`, 'error');
         }
         return false;
       } finally {
-        initPromises[langPair] = null;
+        initPromises[pair] = null;
       }
     })();
 
-    return initPromises[langPair];
+    return initPromises[pair];
   },
 
   /**
-   * Translate text using local CPU MarianMT model
+   * Translate text locally on CPU via Mozilla Firefox Translations (Bergamot WASM)
    * @param {string} text
    * @param {string} [direction] 'en-ru' or 'ru-en', auto-detected if omitted
    * @returns {Promise<{ translation: string, direction: string }>}
@@ -304,40 +245,23 @@ export const translationService = {
       return { translation: '', direction: 'en-ru' };
     }
 
-    let dir = direction || this.detectDirection(trimmed);
-    let targetPipeline = dir === 'ru-en' ? ruEnPipeline : enRuPipeline;
-
-    if (!targetPipeline) {
-      let ok = await this.init(false, dir);
-      if (!ok && dir === 'ru-en') {
-        // Fallback: check if primary en-ru is ready
-        const okEnRu = await this.init(false, 'en-ru');
-        if (okEnRu) {
-          dir = 'en-ru';
-          ok = true;
-        }
+    const dir = direction || this.detectDirection(trimmed);
+    if (!loadedPairs[dir]) {
+      const ok = await this.init(false, dir);
+      if (!ok) {
+        const errDetail = this.lastInitError?.message || 'Model initialization failed';
+        throw new Error(errDetail);
       }
-
-      targetPipeline = dir === 'ru-en' ? ruEnPipeline : enRuPipeline;
     }
 
-    if (!targetPipeline) {
-      const errDetail = this.lastInitError?.message || 'Model initialization failed';
-      throw new Error(errDetail);
-    }
-
-    // Run inference with greedy search for maximum speed
-    const output = await targetPipeline(trimmed, {
-      max_new_tokens: 256
+    const res = await callWorker(dir, {
+      type: 'translate',
+      text: trimmed,
     });
 
-    const translatedText = Array.isArray(output) && output[0] && output[0].translation_text
-      ? output[0].translation_text.trim()
-      : (typeof output === 'string' ? output : (output?.[0]?.translation_text || ''));
-
     return {
-      translation: translatedText,
-      direction: dir
+      translation: (res?.translation || '').trim(),
+      direction: dir,
     };
-  }
+  },
 };

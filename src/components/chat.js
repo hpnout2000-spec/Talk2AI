@@ -11,12 +11,16 @@ import { api, stripThinkingTags } from '../services/api.js';
 import { settingsStore } from '../services/settings-store.js';
 import { lorebookStore, idbGet, idbSet } from '../services/lorebook-store.js';
 import { memoryService } from '../services/memory-service.js';
+import { noveltyLedgerService } from '../services/novelty-ledger-service.js';
+import { openNoveltyLedgerModal } from './novelty-ledger-viewer.js';
 import {
   renderMarkdown,
   parseThinking,
   parseStreamThinking,
   parseGLMThinking,
   stripLeadingThinkingTags,
+  hasInlineThinkingTag,
+  mergePrefillWithReasoning,
   createThinkingBlockHTML,
   autoResizeTextarea,
   formatTime,
@@ -43,9 +47,11 @@ import {
   parseChatSlashCommands,
   injectBtwReminderIntoUserMessage,
   resolveBtwTurnId,
+  countBtwGroupItems,
   formatBtwCollapseText,
   createBtwCollapseGroup,
   collapseTrailingBtwElements,
+  syncBtwCollapseGroups,
 } from '../utils/slash-commands.js';
 import { attachSlashCommandMenu } from '../utils/slash-command-menu.js';
 import {
@@ -443,6 +449,34 @@ function getHistorySignature(session) {
 const tokenCountCache = new Map();
 let contextDebounceTimer = null;
 let activeContextCalculationController = null;
+let contextRefreshPendingAfterGen = false;
+
+function getCachedTokenCount(key) {
+  const cached = tokenCountCache.get(key);
+  if (cached === undefined) return undefined;
+  // Never let an approximate estimate computed during generation stick once idle
+  if (!cached.precise && !api.isBusy()) return undefined;
+  return cached;
+}
+
+function setCachedTokenCount(key, obj) {
+  if (!obj) return;
+  const existing = tokenCountCache.get(key);
+  // Never overwrite a precise count with an approximate fallback
+  if (existing && existing.precise && !obj.precise) return;
+  // Only persist precise counts into the cache (keep approximate values ephemeral)
+  if (!obj.precise) return;
+  tokenCountCache.set(key, obj);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('llm-queue-idle', () => {
+    if (contextRefreshPendingAfterGen && !api.isBusy()) {
+      contextRefreshPendingAfterGen = false;
+      updateContextIndicator(false, false);
+    }
+  });
+}
 
 // ─── Suggestions Explorer State ──────────────────────────────────────
 let moreSuggestionsAbortController = null;
@@ -593,12 +627,18 @@ export function initChat() {
   window.addEventListener('local-sync-applied', async () => {
     chatStore.clearCache();
     memoryService.clearCache();
+    noveltyLedgerService.clearCache();
     if (appState.currentCharacter) {
       await chatStore.loadForCharacter(appState.currentCharacter.id);
       try {
         await memoryService.loadForCharacter(appState.currentCharacter.id);
       } catch (err) {
         console.warn('Failed to reload character memories:', err);
+      }
+      try {
+        await noveltyLedgerService.loadForCharacter(appState.currentCharacter.id, true);
+      } catch (err) {
+        console.warn('Failed to reload character novelty ledger:', err);
       }
       updateChatHistory();
   updateRegenerateVisibility();
@@ -668,6 +708,24 @@ export function initChat() {
     sessionBaseTokensCache.clear();
     tokenCountCache.clear();
     updateContextIndicator();
+  });
+
+  window.addEventListener('novelty-ledger-updated', () => {
+    sessionBaseTokensCache.clear();
+    tokenCountCache.clear();
+    updateContextIndicator();
+    if (inputSettingsPopover && !inputSettingsPopover.classList.contains('hidden')) {
+      renderInputSettings();
+    }
+  });
+
+  window.addEventListener('novelty-ledger-toggle-changed', () => {
+    sessionBaseTokensCache.clear();
+    tokenCountCache.clear();
+    updateContextIndicator(true);
+    if (inputSettingsPopover && !inputSettingsPopover.classList.contains('hidden')) {
+      renderInputSettings();
+    }
   });
   btnSend = document.getElementById('btn-send');
   btnStop = document.getElementById('btn-stop');
@@ -838,19 +896,60 @@ export function initChat() {
   }
 
   // Modal close handlers
-  const closeContextModal = () => closeWindow(contextDetailsModal);
+  const closeContextModal = () => {
+    if (summarySettingsDropdown) summarySettingsDropdown.classList.add('hidden');
+    closeWindow(contextDetailsModal);
+  };
   if (btnCloseContextDetails) btnCloseContextDetails.addEventListener('click', closeContextModal);
   if (btnCloseContextModalFooter) btnCloseContextModalFooter.addEventListener('click', closeContextModal);
   if (contextModalBackdrop) contextModalBackdrop.addEventListener('click', closeContextModal);
 
-  // Accordion Expand/Collapse logic
+  // Escape key closes dropdown first, otherwise closes context modal
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && contextDetailsModal && !contextDetailsModal.classList.contains('hidden')) {
+      if (summarySettingsDropdown && !summarySettingsDropdown.classList.contains('hidden')) {
+        summarySettingsDropdown.classList.add('hidden');
+      } else {
+        closeContextModal();
+      }
+    }
+  });
+
+  // Left navigation tabs (matches GenAI Context Breakdown)
+  const charCtxNav = document.getElementById('char-ctx-nav');
+  if (charCtxNav && contextDetailsModal) {
+    charCtxNav.addEventListener('click', (e) => {
+      const btn = e.target.closest('.genai-ctx-nav-item');
+      if (!btn || !btn.dataset.tab) return;
+      const tabName = btn.dataset.tab;
+      charCtxNav.querySelectorAll('.genai-ctx-nav-item').forEach(item => {
+        item.classList.toggle('active', item.dataset.tab === tabName);
+      });
+      contextDetailsModal.querySelectorAll('.genai-ctx-tab').forEach(panel => {
+        panel.classList.toggle('active', panel.id === `char-ctx-tab-${tabName}`);
+      });
+    });
+  }
+
+  // Accordion Expand/Collapse logic with chevron rotation
   const setupAccordion = (headerId, contentId) => {
     const header = document.getElementById(headerId);
     const content = document.getElementById(contentId);
     if (header && content) {
-      header.addEventListener('click', () => {
-        content.classList.toggle('hidden');
-      });
+      const toggle = () => {
+        const isHidden = content.classList.toggle('hidden');
+        const panel = header.closest('.genai-ctx-panel');
+        if (panel) panel.classList.toggle('is-open', !isHidden);
+      };
+      header.addEventListener('click', toggle);
+      if (header.getAttribute('role') === 'button') {
+        header.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            toggle();
+          }
+        });
+      }
     }
   };
   setupAccordion('header-details-char', 'content-details-char');
@@ -869,30 +968,37 @@ export function initChat() {
 
     document.addEventListener('click', (e) => {
       if (summarySettingsDropdown && !summarySettingsDropdown.classList.contains('hidden')) {
-        if (!summarySettingsDropdown.contains(e.target) && e.target !== btnSummarySettings) {
+        if (!summarySettingsDropdown.contains(e.target) && !btnSummarySettings.contains(e.target)) {
           summarySettingsDropdown.classList.add('hidden');
         }
       }
     });
   }
 
-  if (chkSummaryThinking) {
-    chkSummaryThinking.addEventListener('change', (e) => {
+  const chkSummaryThinkingTab = document.getElementById('chk-summary-thinking-tab');
+  const selectSummaryLengthTab = document.getElementById('select-summary-length-tab');
+  const selectSummaryModeTab = document.getElementById('select-summary-mode-tab');
+
+  const bindSummarySettingCheckbox = (el, mirror) => {
+    if (!el) return;
+    el.addEventListener('change', (e) => {
       settingsStore.set({ summary_thinking_enabled: e.target.checked });
+      if (mirror) mirror.checked = e.target.checked;
     });
-  }
-
-  if (selectSummaryLength) {
-    selectSummaryLength.addEventListener('change', (e) => {
-      settingsStore.set({ summary_length: e.target.value });
+  };
+  const bindSummarySettingSelect = (el, mirror, key) => {
+    if (!el) return;
+    el.addEventListener('change', (e) => {
+      settingsStore.set({ [key]: e.target.value });
+      if (mirror) mirror.value = e.target.value;
     });
-  }
-
-  if (selectSummaryMode) {
-    selectSummaryMode.addEventListener('change', (e) => {
-      settingsStore.set({ summary_injection_mode: e.target.value });
-    });
-  }
+  };
+  bindSummarySettingCheckbox(chkSummaryThinking, chkSummaryThinkingTab);
+  bindSummarySettingCheckbox(chkSummaryThinkingTab, chkSummaryThinking);
+  bindSummarySettingSelect(selectSummaryLength, selectSummaryLengthTab, 'summary_length');
+  bindSummarySettingSelect(selectSummaryLengthTab, selectSummaryLength, 'summary_length');
+  bindSummarySettingSelect(selectSummaryMode, selectSummaryModeTab, 'summary_injection_mode');
+  bindSummarySettingSelect(selectSummaryModeTab, selectSummaryMode, 'summary_injection_mode');
 
   // Helper: compute the next chunk window and generate a summary chunk
   async function addSummaryChunk(session, character, silent = false) {
@@ -957,110 +1063,140 @@ export function initChat() {
     return true;
   }
 
-  if (btnAutoSummarizeAll) {
-    btnAutoSummarizeAll.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const session = appState.currentChat;
-      const character = appState.currentCharacter;
-      if (!session || !character) return;
+  const btnAutoSummarizeAllTab = document.getElementById('btn-auto-summarize-all-tab');
+  const btnAddSummaryChunkTab = document.getElementById('btn-add-summary-chunk-tab');
+  const btnRevertAutoSummaryTab = document.getElementById('btn-revert-auto-summary-tab');
+  const btnRevertAutoSummaryFooter = document.getElementById('btn-revert-auto-summary-footer');
 
-      if (!session.messages || session.messages.length === 0) {
-        showToast('No messages to summarize.', 'info');
-        return;
-      }
+  const setSummaryButtonsDisabled = (disabled) => {
+    [btnAutoSummarizeAll, btnAutoSummarizeAllTab, btnAddSummaryChunk, btnAddSummaryChunkTab, btnRevertAutoSummary, btnRevertAutoSummaryTab].forEach(btn => {
+      if (btn) btn.disabled = disabled;
+    });
+    if (btnRevertAutoSummaryFooter) {
+      const hasChunks = (appState.currentChat?.summaryChunks?.length || 0) > 0;
+      btnRevertAutoSummaryFooter.disabled = disabled || !hasChunks;
+    }
+  };
 
-      // Calculate context breakdown and summary needs based on 70% threshold
-      const breakdown = await computeContextAndTrimHistory(character, session);
-      let needs = calculateSummaryNeeds(session, breakdown.maxContext, breakdown.fullContextTokens, breakdown.unsummarizedMessages);
+  const handleAutoSummarizeAll = async (e) => {
+    if (e) e.stopPropagation();
+    const session = appState.currentChat;
+    const character = appState.currentCharacter;
+    if (!session || !character) return;
 
-      if (!needs.needsMore) {
-        const usedPct = Math.round(((breakdown.fullContextTokens || breakdown.baseTokens) / breakdown.maxContext) * 100);
-        showToast(`Context usage is ${usedPct}% (below 70% threshold). No summary needed!`, 'info');
-        return;
-      }
+    if (!session.messages || session.messages.length === 0) {
+      showToast('No messages to summarize.', 'info');
+      return;
+    }
 
-      btnAutoSummarizeAll.disabled = true;
-      if (btnAddSummaryChunk) btnAddSummaryChunk.disabled = true;
-      if (btnRevertAutoSummary) btnRevertAutoSummary.disabled = true;
+    // Calculate context breakdown and summary needs based on 70% threshold
+    const breakdown = await computeContextAndTrimHistory(character, session);
+    let needs = calculateSummaryNeeds(session, breakdown.maxContext, breakdown.fullContextTokens, breakdown.unsummarizedMessages);
 
-      let createdCount = 0;
-      try {
-        while (needs.needsMore) {
-          btnAutoSummarizeAll.textContent = `… ${needs.doneCount}/${needs.totalNeeded}`;
-          const ok = await addSummaryChunk(session, character, true);
-          if (!ok) break;
-          createdCount++;
+    if (!needs.needsMore) {
+      const usedPct = Math.round(((breakdown.fullContextTokens || breakdown.baseTokens) / breakdown.maxContext) * 100);
+      showToast(`Context usage is ${usedPct}% (below 70% threshold). No summary needed!`, 'info');
+      return;
+    }
 
-          const freshBreakdown = await computeContextAndTrimHistory(character, session);
-          needs = calculateSummaryNeeds(session, freshBreakdown.maxContext, freshBreakdown.fullContextTokens, freshBreakdown.unsummarizedMessages);
-          await updateContextIndicator(false, true);
-          populateContextDetailsModal(session);
-        }
-        if (createdCount > 0) {
-          showToast(`Generated ${createdCount} summary chunk(s)! Context usage reduced below 70%.`, 'success');
-        }
-      } catch (err) {
-        console.error('Failed auto summarization loop:', err);
-        showToast('Auto summarization failed: ' + err.message, 'error');
-      } finally {
-        btnAutoSummarizeAll.disabled = false;
-        if (btnAddSummaryChunk) btnAddSummaryChunk.disabled = false;
-        if (btnRevertAutoSummary) btnRevertAutoSummary.disabled = false;
+    setSummaryButtonsDisabled(true);
+
+    let createdCount = 0;
+    try {
+      while (needs.needsMore) {
+        const progressText = `… ${needs.doneCount}/${needs.totalNeeded}`;
+        if (btnAutoSummarizeAll) btnAutoSummarizeAll.textContent = progressText;
+        if (btnAutoSummarizeAllTab) btnAutoSummarizeAllTab.textContent = progressText;
+        const ok = await addSummaryChunk(session, character, true);
+        if (!ok) break;
+        createdCount++;
+
+        const freshBreakdown = await computeContextAndTrimHistory(character, session);
+        needs = calculateSummaryNeeds(session, freshBreakdown.maxContext, freshBreakdown.fullContextTokens, freshBreakdown.unsummarizedMessages);
+        await updateContextIndicator(false, true);
         populateContextDetailsModal(session);
       }
-    });
-  }
-
-  if (btnAddSummaryChunk) {
-    btnAddSummaryChunk.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const session = appState.currentChat;
-      const character = appState.currentCharacter;
-      if (!session || !character) return;
-
-      if (session.messages.length === 0) {
-        showToast('No messages to summarize.', 'info');
-        return;
+      if (createdCount > 0) {
+        showToast(`Generated ${createdCount} summary chunk(s)! Context usage reduced below 70%.`, 'success');
       }
+    } catch (err) {
+      console.error('Failed auto summarization loop:', err);
+      showToast('Auto summarization failed: ' + err.message, 'error');
+    } finally {
+      setSummaryButtonsDisabled(false);
+      populateContextDetailsModal(session);
+    }
+  };
 
-      const originalText = btnAddSummaryChunk.textContent;
+  if (btnAutoSummarizeAll) btnAutoSummarizeAll.addEventListener('click', handleAutoSummarizeAll);
+  if (btnAutoSummarizeAllTab) btnAutoSummarizeAllTab.addEventListener('click', handleAutoSummarizeAll);
+
+  const handleAddSummaryChunk = async (e) => {
+    if (e) e.stopPropagation();
+    const session = appState.currentChat;
+    const character = appState.currentCharacter;
+    if (!session || !character) return;
+
+    if (session.messages.length === 0) {
+      showToast('No messages to summarize.', 'info');
+      return;
+    }
+
+    const origOverviewText = btnAddSummaryChunk ? btnAddSummaryChunk.textContent : '+';
+    const origTabText = btnAddSummaryChunkTab ? btnAddSummaryChunkTab.textContent : '+ Add Chunk';
+    if (btnAddSummaryChunk) {
       btnAddSummaryChunk.disabled = true;
       btnAddSummaryChunk.textContent = '…';
+    }
+    if (btnAddSummaryChunkTab) {
+      btnAddSummaryChunkTab.disabled = true;
+      btnAddSummaryChunkTab.textContent = 'Summarizing…';
+    }
 
-      try {
-        const ok = await addSummaryChunk(session, character, false);
-        if (ok) {
-          showToast('Summary chunk added!', 'success');
-          await updateContextIndicator(false, true);
-          populateContextDetailsModal(session);
-        }
-      } catch (err) {
-        console.error('Failed to add summary chunk:', err);
-        showToast('Summarization failed: ' + err.message, 'error');
-      } finally {
-        btnAddSummaryChunk.disabled = false;
-        btnAddSummaryChunk.textContent = originalText;
+    try {
+      const ok = await addSummaryChunk(session, character, false);
+      if (ok) {
+        showToast('Summary chunk added!', 'success');
+        await updateContextIndicator(false, true);
+        populateContextDetailsModal(session);
       }
-    });
-  }
+    } catch (err) {
+      console.error('Failed to add summary chunk:', err);
+      showToast('Summarization failed: ' + err.message, 'error');
+    } finally {
+      if (btnAddSummaryChunk) {
+        btnAddSummaryChunk.disabled = false;
+        btnAddSummaryChunk.textContent = origOverviewText;
+      }
+      if (btnAddSummaryChunkTab) {
+        btnAddSummaryChunkTab.disabled = false;
+        btnAddSummaryChunkTab.textContent = origTabText;
+      }
+    }
+  };
 
-  if (btnRevertAutoSummary) {
-    btnRevertAutoSummary.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const session = appState.currentChat;
-      if (!session) return;
+  if (btnAddSummaryChunk) btnAddSummaryChunk.addEventListener('click', handleAddSummaryChunk);
+  if (btnAddSummaryChunkTab) btnAddSummaryChunkTab.addEventListener('click', handleAddSummaryChunk);
 
-      const confirmed = await showConfirm('Revert Auto Summary', 'Are you sure you want to delete all summary chunks and restore the full message history in context?');
-      if (!confirmed) return;
+  const handleRevertAutoSummary = async (e) => {
+    if (e) e.stopPropagation();
+    const session = appState.currentChat;
+    if (!session || !(session.summaryChunks && session.summaryChunks.length > 0)) return;
 
-      session.summaryChunks = [];
-      await chatStore.saveSession(session);
-      showToast('All summary chunks removed.', 'info');
+    const confirmed = await showConfirm('Revert Auto Summary', 'Are you sure you want to delete all summary chunks and restore the full message history in context?');
+    if (!confirmed) return;
 
-      await updateContextIndicator(false, true);
-      populateContextDetailsModal(session);
-    });
-  }
+    session.summaryChunks = [];
+    await chatStore.saveSession(session);
+    showToast('All summary chunks removed.', 'info');
+
+    await updateContextIndicator(false, true);
+    populateContextDetailsModal(session);
+  };
+
+  if (btnRevertAutoSummary) btnRevertAutoSummary.addEventListener('click', handleRevertAutoSummary);
+  if (btnRevertAutoSummaryTab) btnRevertAutoSummaryTab.addEventListener('click', handleRevertAutoSummary);
+  if (btnRevertAutoSummaryFooter) btnRevertAutoSummaryFooter.addEventListener('click', handleRevertAutoSummary);
 
   // Recommendation Popover Actions
   if (btnRecHide) {
@@ -1350,24 +1486,23 @@ export function initChat() {
         chatPlusPopover.classList.add('hidden');
         const modal = document.getElementById('lorebook-editor-modal');
         if (modal) {
-          modal.classList.remove('hidden');
-          modal.style.display = 'flex';
+          openWindow(modal);
           initLorebookButtons();
           renderLorebookEditorList();
         }
       });
     }
 
+    const lorebookModal = document.getElementById('lorebook-editor-modal');
     const btnLorebookModalClose = document.getElementById('btn-lorebook-modal-close');
-    if (btnLorebookModalClose) {
+    if (btnLorebookModalClose && lorebookModal) {
       btnLorebookModalClose.addEventListener('click', () => {
-        const modal = document.getElementById('lorebook-editor-modal');
-        if (modal) {
-          modal.classList.add('hidden');
-          modal.style.display = 'none';
-        }
+        closeWindow(lorebookModal);
       });
     }
+    lorebookModal?.querySelector('.modal-backdrop')?.addEventListener('click', () => {
+      closeWindow(lorebookModal);
+    });
   }
 
   // Define render functions on window so they can be called easily
@@ -2006,7 +2141,25 @@ function renderInputSettings() {
   const settings = settingsStore.get();
   const length = settings.response_length || 'auto';
   const depth = settings.description_depth || 0;
+  const ledgerEnabled = Boolean(settings.novelty_ledger_enabled);
+  const currentChar = appState.currentCharacter;
+  const currentSessionId = appState.currentChat?.id || null;
+  const ledgerStats = currentChar
+    ? noveltyLedgerService.getStats(currentChar.id, currentSessionId)
+    : { total: 0, activeForChat: 0, fromCurrentChat: 0 };
 
+  let ledgerHint = 'Select a character to track explored plots & tropes.';
+  if (currentChar) {
+    if (ledgerEnabled) {
+      ledgerHint = ledgerStats.total > 0
+        ? `Active · ${ledgerStats.activeForChat} avoided here${ledgerStats.fromCurrentChat > 0 ? ` · ${ledgerStats.fromCurrentChat} logged this chat` : ''}`
+        : 'Active · Archiving explored continuations for future chats.';
+    } else {
+      ledgerHint = ledgerStats.total > 0
+        ? `Paused · ${ledgerStats.total} archived (not injected while off)`
+        : 'Avoids repeating past continuations across chats.';
+    }
+  }
 
   inputSettingsPopover.innerHTML = `
     <div class="settings-group">
@@ -2050,40 +2203,24 @@ function renderInputSettings() {
       </div>
     </div>
 
-    <div class="indicator-management-section">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-        <h4 style="margin: 0;">Mood Indicators</h4>
-        ${(() => {
-      if (appState.currentChat && !appState.currentChat.indicators) {
-        appState.currentChat.indicators = { enabled: false, list: [] };
-      }
-      return '';
-    })()}
+    <div class="novelty-ledger-section">
+      <div class="novelty-ledger-header-row">
+        <h4 style="margin: 0;">Novelty Ledger</h4>
         <label class="toggle-switch small">
-          <input type="checkbox" id="toggle-indicators" ${appState.currentChat?.indicators?.enabled ? 'checked' : ''}>
+          <input type="checkbox" id="toggle-novelty-ledger" ${ledgerEnabled ? 'checked' : ''}>
           <span class="toggle-slider"></span>
         </label>
       </div>
-
-      <div class="indicator-preset-list">
-        ${settings.indicator_presets.map(p => `
-          <div class="indicator-preset-item" data-preset-id="${p.id}">
-            <span class="indicator-preset-name">${p.name}</span>
-          </div>
-        `).join('')}
-        ${settings.custom_indicator_presets.map((p, idx) => `
-          <div class="indicator-preset-item" data-custom-idx="${idx}">
-            <span class="indicator-preset-name">${p.name}</span>
-            <button class="btn-delete-preset" style="background:none; border:none; color:var(--text-tertiary); padding:4px; cursor:pointer;">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:12px; height:12px;"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            </button>
-          </div>
-        `).join('')}
-      </div>
-
-      <button id="btn-add-indicator" class="btn-add-indicator-preset">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px; height:14px;"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-        <span>Add Custom Indicators</span>
+      <p class="novelty-ledger-hint">${escapeHtml(ledgerHint)}</p>
+      <button id="btn-open-novelty-ledger" class="btn-novelty-ledger-archive" ${!currentChar ? 'disabled' : ''}>
+        <span class="btn-novelty-ledger-archive-left">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 13px; height: 13px;">
+            <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+            <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+          </svg>
+          <span>Open Archive</span>
+        </span>
+        <span class="novelty-ledger-count-badge">${ledgerStats.total}</span>
       </button>
     </div>
 
@@ -2122,72 +2259,23 @@ function renderInputSettings() {
     settingsStore.save({ ...settingsStore.get(), dice_max_sides: newMax });
   });
 
-  // Toggle indicators
-  const toggleIndicators = inputSettingsPopover.querySelector('#toggle-indicators');
-  toggleIndicators?.addEventListener('change', () => {
-    if (!appState.currentChat) return;
-    if (!appState.currentChat.indicators) {
-      appState.currentChat.indicators = { enabled: false, list: [] };
+  // Toggle Novelty Ledger
+  const toggleLedger = inputSettingsPopover.querySelector('#toggle-novelty-ledger');
+  toggleLedger?.addEventListener('change', async () => {
+    const enabled = toggleLedger.checked;
+    await settingsStore.save({ ...settingsStore.get(), novelty_ledger_enabled: enabled });
+    if (enabled && appState.currentCharacter) {
+      await noveltyLedgerService.loadForCharacter(appState.currentCharacter.id);
     }
-    appState.currentChat.indicators.enabled = toggleIndicators.checked;
-    chatStore.saveCurrentSession();
-    renderIndicators();
+    window.dispatchEvent(new CustomEvent('novelty-ledger-toggle-changed', { detail: { enabled } }));
   });
 
-  // Preset selection
-  inputSettingsPopover.querySelectorAll('.indicator-preset-item').forEach(item => {
-    item.addEventListener('click', (e) => {
-      if (e.target.closest('.btn-delete-preset')) {
-        const idx = item.dataset.customIdx;
-        const currentSettings = settingsStore.get();
-        currentSettings.custom_indicator_presets.splice(idx, 1);
-        settingsStore.save(currentSettings);
-        renderInputSettings();
-        return;
-      }
-
-      if (!appState.currentChat) return;
-      const presetId = item.dataset.presetId;
-      const customIdx = item.dataset.customIdx;
-
-      let indicatorsList = [];
-      if (presetId) {
-        const preset = settings.indicator_presets.find(p => p.id === presetId);
-        indicatorsList = preset.indicators.map(name => ({ name, value: 50 }));
-      } else if (customIdx !== undefined) {
-        const preset = settings.custom_indicator_presets[customIdx];
-        indicatorsList = preset.indicators.map(name => ({ name, value: 50 }));
-      }
-
-      appState.currentChat.indicators = {
-        enabled: true,
-        list: indicatorsList
-      };
-      chatStore.saveCurrentSession();
-      renderIndicators();
-      renderInputSettings(); // refresh to show toggle as checked
-    });
-  });
-
-  // Add custom indicators
-  const btnAdd = inputSettingsPopover.querySelector('#btn-add-indicator');
-  btnAdd?.addEventListener('click', async () => {
-    const names = await showPrompt('Add Indicators', 'Enter indicator names separated by commas (e.g. Trust, Fear, Anger)');
-    if (names) {
-      const list = names.split(',').map(s => s.trim()).filter(s => s !== '');
-      if (list.length > 0) {
-        const presetName = await showPrompt('Save Preset', 'Enter a name for this preset', 'My Preset');
-        if (presetName) {
-          const currentSettings = settingsStore.get();
-          currentSettings.custom_indicator_presets.push({
-            name: presetName,
-            indicators: list
-          });
-          settingsStore.save(currentSettings);
-          renderInputSettings();
-        }
-      }
-    }
+  // Open Novelty Ledger Archive modal
+  const btnOpenLedger = inputSettingsPopover.querySelector('#btn-open-novelty-ledger');
+  btnOpenLedger?.addEventListener('click', () => {
+    if (!appState.currentCharacter) return;
+    inputSettingsPopover.classList.add('hidden');
+    openNoveltyLedgerModal();
   });
 
   const btnAdv = inputSettingsPopover.querySelector('#btn-open-advanced');
@@ -2211,30 +2299,6 @@ function renderInputSettings() {
   });
 }
 
-export function renderIndicators() {
-  const container = document.getElementById('chat-indicators');
-  if (!container) return;
-
-  const session = appState.currentChat;
-  if (!session || !session.indicators?.enabled || !session.indicators.list?.length) {
-    container.classList.add('hidden');
-    return;
-  }
-
-  container.classList.remove('hidden');
-  container.innerHTML = session.indicators.list.map(ind => `
-    <div class="indicator-item" title="${escapeHtml(ind.name)}: ${ind.value}%">
-      <div class="indicator-label">
-        <span>${escapeHtml(ind.name)}</span>
-        <span class="indicator-value">${ind.value}%</span>
-      </div>
-      <div class="indicator-bar-container">
-        <div class="indicator-bar-fill" style="width: ${ind.value}%"></div>
-      </div>
-    </div>
-  `).join('');
-}
-
 // ─── Start New Chat ─────────────────────────────────────────────────
 
 export function startNewChat(character = null) {
@@ -2250,7 +2314,6 @@ export function startNewChat(character = null) {
     if (appState.currentChat) clearPendingDiceRoll();
     appState.currentChat = session;
     clearMessages();
-    renderIndicators();
     if (window.syncLorebookIndicators) window.syncLorebookIndicators();
   }
 
@@ -2335,6 +2398,14 @@ export function loadChat(session) {
       appendMessage(msg);
     }
   }
+  if (pendingBtwEls.length > 0 && pendingBtwEls.some(el => el.dataset?.btwManual === '1')) {
+    createBtwCollapseGroup(messagesContainer, pendingBtwEls, {
+      toggleClass: 'btw-collapse-toggle',
+      groupClass: 'btw-branch-group',
+      userSelector: '.message.user',
+    });
+    pendingBtwEls = [];
+  }
 
   const toggleBtn = document.getElementById('btn-toggle-right-sidebar');
   if (toggleBtn) {
@@ -2345,7 +2416,6 @@ export function loadChat(session) {
   if (!settings.genai_mode_enabled) {
     renderAiCommentsHistory();
   }
-  renderIndicators();
   updateContextIndicator();
   scrollToBottom(true);
   updateChatHistory();
@@ -2389,12 +2459,6 @@ export async function selectCharacter(character, sessionId = null) {
           <p>Select a character from the sidebar or create a new one to start chatting.</p>
         </div>
       `;
-    }
-
-    // Clear indicators
-    const container = document.getElementById('chat-indicators');
-    if (container) {
-      container.classList.add('hidden');
     }
 
     // Clear chat history list
@@ -2450,8 +2514,15 @@ export async function selectCharacter(character, sessionId = null) {
       console.warn('Failed to load chats:', err);
     }
 
-    // 3. Load memory (don't block UI for this)
+    // 3. Load memory & novelty ledger (don't block UI for this)
     memoryService.loadForCharacter(charId).catch(err => console.warn('Memory load failed:', err));
+    noveltyLedgerService.loadForCharacter(charId)
+      .then(() => {
+        if (appState.currentCharacter?.id === charId) {
+          updateContextIndicator();
+        }
+      })
+      .catch(err => console.warn('Novelty ledger load failed:', err));
 
     // Check if this character is still the active one
     if (appState.currentCharacter?.id !== charId) return;
@@ -2476,7 +2547,6 @@ export async function selectCharacter(character, sessionId = null) {
   } finally {
     // 4. ENSURE UI updates even if something failed
     updateChatHistory(charId);
-    renderIndicators();
     updateContextIndicator();
     window.dispatchEvent(new CustomEvent('character-selected', { detail: { id: charId } }));
   }
@@ -2704,7 +2774,9 @@ async function sendMessage() {
     bubbleEl.classList.add('thinking-only');
   }
 
-  let fullResponse = buildCharacterAssistantPrefill(settings, jailbreakOverride);
+  const assistantPrefill = buildCharacterAssistantPrefill(settings, jailbreakOverride);
+  let modelResponse = '';
+  let fullResponse = assistantPrefill;
   let thinkingText = '';    // accumulated thinking from delta.reasoning_content
   let isStreaming = true;   // true while generation is in progress
   let hasReceivedFirstChunk = false; // tracks if anything has arrived yet
@@ -2779,15 +2851,21 @@ async function sendMessage() {
       if (!isStreaming) return;
 
       try {
-        const isInlineThought = /<(?:think|thought|reasoning|\|?channel\|?>?thought)|\[(?:think(?:ing)?|reasoning)\]/i.test(fullResponse);
+        const isInlineThought = hasInlineThinkingTag(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
         const useGLM = settings.glm47_support && !isInlineThought;
         let displayContent, currentThinking, currentIsInThinking;
         if (thinkingText) {
           // delta.reasoning_content path: thinking comes separately
-          currentThinking = thinkingText;
+          const merged = mergePrefillWithReasoning(
+            assistantPrefill,
+            thinkingText,
+            modelResponse,
+            settings.reasoning_tag_open,
+            settings.reasoning_tag_close
+          );
+          currentThinking = merged.thinking;
           currentIsInThinking = thinkingActive;
-          let cleanResponseForParsing = stripLeadingThinkingTags(fullResponse, settings.reasoning_tag_open);
-          displayContent = cleanResponseForParsing;
+          displayContent = merged.content;
         } else {
           // Inline tag or GLM 4.7 path
           const parsed = useGLM ? parseGLMThinking(fullResponse) : parseStreamThinking(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
@@ -2951,7 +3029,8 @@ async function sendMessage() {
       appState.abortController.signal,
       // onChunk (delta.content)
       (chunk) => {
-        fullResponse += chunk;
+        modelResponse += chunk;
+        fullResponse = assistantPrefill + modelResponse;
         hasReceivedFirstChunk = true;
         // If thinking was active and we now have content, thinking phase is done
         if (thinkingActive) {
@@ -2971,12 +3050,19 @@ async function sendMessage() {
 
         const finalizeUI = async () => {
           try {
-            const isInlineThought = /<(?:think|thought|reasoning|\|?channel\|?>?thought)|\[(?:think(?:ing)?|reasoning)\]/i.test(fullResponse);
+            const isInlineThought = hasInlineThinkingTag(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
             const useGLM = settings.glm47_support && !isInlineThought;
             let parsedThinking, parsedContent;
             if (thinkingText) {
-              parsedThinking = thinkingText;
-              parsedContent = stripLeadingThinkingTags(fullResponse, settings.reasoning_tag_open);
+              const merged = mergePrefillWithReasoning(
+                assistantPrefill,
+                thinkingText,
+                modelResponse,
+                settings.reasoning_tag_open,
+                settings.reasoning_tag_close
+              );
+              parsedThinking = merged.thinking;
+              parsedContent = merged.content;
             } else {
               const parsed = useGLM ? parseGLMThinking(fullResponse) : parseThinking(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
               parsedThinking = parsed.thinking;
@@ -3076,10 +3162,10 @@ async function sendMessage() {
                 }
 
                 try {
-                  // 4. Update indicators status (Low Priority Background)
-                  await triggerIndicatorUpdate(character, session, content, originalContent);
+                  // 4. Archive explored beats to Novelty Ledger (Low Priority Background)
+                  await recordAndShowNoveltyLedger(character, session, msgElement);
                 } catch (e) {
-                  console.warn('Failed to update indicators:', e);
+                  console.warn('Failed to update Novelty Ledger:', e);
                 }
 
                 // 5. Notify GenAI (for vibe plot mode)
@@ -3139,8 +3225,10 @@ async function sendMessage() {
               resetCharStatus();
             }
             updateChatHistory();
+            renderMessageSwipeControls(msgElement, assistantMsg, { isStreaming: false });
             updateRegenerateVisibility();
             updateContinueVisibility();
+            updateContextIndicator();
             smoothScrollChatToBottom(350);
           }
         };
@@ -3172,7 +3260,7 @@ async function sendMessage() {
 
         const isAborted = err?.name === 'AbortError' || err?.message?.includes('abort') || err?.message?.includes('Aborted');
 
-        if (isAborted && (fullResponse || thinkingText)) {
+        if (isAborted && (modelResponse || thinkingText)) {
           finalizeUI();
           return;
         }
@@ -3253,6 +3341,45 @@ async function extractAndShowMemory(character, session, userMessage, assistantRe
   }
 }
 
+// ─── Novelty Ledger Extraction ──────────────────────────────────────
+
+async function recordAndShowNoveltyLedger(character, session, msgElement) {
+  const settings = settingsStore.get();
+  if (!settings.novelty_ledger_enabled) return;
+
+  try {
+    const res = await noveltyLedgerService.recordFromSession(character, session, {
+      userName: resolveChatUserName(session),
+      onSessionUpdated: (s) => chatStore.saveSession(s),
+    });
+
+    const addedCount = res?.added?.length || 0;
+    const reinforcedCount = res?.reinforced?.length || 0;
+    if ((addedCount > 0 || reinforcedCount > 0) && msgElement?.isConnected) {
+      const parts = [];
+      if (addedCount > 0) parts.push(`${addedCount} logged`);
+      if (reinforcedCount > 0) parts.push(`${reinforcedCount} repeat${reinforcedCount === 1 ? '' : 's'} flagged`);
+
+      const notification = document.createElement('button');
+      notification.type = 'button';
+      notification.className = 'novelty-ledger-notification';
+      notification.title = 'Open Novelty Ledger Archive';
+      notification.innerHTML = `
+        <span>✦</span>
+        <span>Novelty Ledger: ${parts.join(' · ')}</span>
+      `;
+      notification.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openNoveltyLedgerModal();
+      });
+      msgElement.querySelector('.message-body')?.appendChild(notification);
+      scrollToBottom();
+    }
+  } catch (e) {
+    console.warn('Novelty Ledger background error:', e);
+  }
+}
+
 // ─── Calculate Summary Needs Based on 70% Context Usage ──────────────
 
 export function calculateSummaryNeeds(session, maxContext, fullContextTokens, unsummarizedMessages = []) {
@@ -3324,8 +3451,9 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   const settings = settingsStore.get();
   const { isCustomPersona, activePersona, userName } = resolveChatPersona(session);
   const activeBtwTurnId = options?.activeBtwTurnId || null;
+  const excludeMsgId = options?.excludeMsgId || null;
   const promptMessages = (session.messages || []).filter(
-    m => !m.isBtw || (activeBtwTurnId && m.btw_turn_id === activeBtwTurnId)
+    m => (!m.isBtw || (activeBtwTurnId && m.btw_turn_id === activeBtwTurnId)) && (!excludeMsgId || m.id !== excludeMsgId)
   );
 
   // 1. Get max context length and subtract response generation tokens
@@ -3342,28 +3470,28 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   const charText = [charData.description, charData.personality, charData.scenario].filter(Boolean).join('\n\n') || `You are ${character.name}.`;
 
   const charKey = `char_${character.id}_${userName}_${charText.length}`;
-  let charTokensObj = tokenCountCache.get(charKey);
+  let charTokensObj = getCachedTokenCount(charKey);
   if (charTokensObj === undefined) {
     charTokensObj = await api.countTokensDetailed(charText, signal);
-    tokenCountCache.set(charKey, charTokensObj);
+    setCachedTokenCount(charKey, charTokensObj);
   }
   const charTokens = charTokensObj.value;
 
   // 3. Count tokens for Memory Context
   const memoryText = memoryService.getMemoryContext(character.id) || '';
   const memoryKey = `mem_${character.id}_${memoryText.length}`;
-  let memoryTokensObj = tokenCountCache.get(memoryKey);
+  let memoryTokensObj = getCachedTokenCount(memoryKey);
   if (memoryTokensObj === undefined) {
     if (memoryText) {
       memoryTokensObj = await api.countTokensDetailed(memoryText, signal);
     } else {
       memoryTokensObj = { value: 0, precise: true };
     }
-    tokenCountCache.set(memoryKey, memoryTokensObj);
+    setCachedTokenCount(memoryKey, memoryTokensObj);
   }
   const memoryTokens = memoryTokensObj.value;
 
-  // 4. Count tokens for System Prompt (Preset instructions, replaced placeholders, user persona, formatting, indicators)
+  // 4. Count tokens for System Prompt (Preset instructions, replaced placeholders, user persona, formatting, novelty ledger)
   let systemBasePure = '';
   if (character.system_prompt) {
     systemBasePure = character.system_prompt;
@@ -3438,9 +3566,9 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
     systemContentPure += `\n\n[MANDATORY FORMATTING RULES]\n${formattingInstructions.join("\n")}`;
   }
 
-  if (session.indicators?.enabled && session.indicators.list?.length > 0) {
-    const statusStr = session.indicators.list.map(ind => `${ind.name}: ${ind.value}%`).join('\n');
-    systemContentPure += `\n\n[CURRENT MOOD STATUS]\n${statusStr}`;
+  const ledgerContext = noveltyLedgerService.getLedgerPromptContext(character.id, session.id, character.name, userName);
+  if (ledgerContext) {
+    systemContentPure += `\n\n${ledgerContext}`;
   }
 
   const resolvedDicePrompt = getResolvedDiceSystemPrompt(settings, character, userName);
@@ -3449,10 +3577,10 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   }
 
   const systemKey = `sys_${character.id}_${session.id}_${systemContentPure.length}`;
-  let systemTokensObj = tokenCountCache.get(systemKey);
+  let systemTokensObj = getCachedTokenCount(systemKey);
   if (systemTokensObj === undefined) {
     systemTokensObj = await api.countTokensDetailed(systemContentPure, signal);
-    tokenCountCache.set(systemKey, systemTokensObj);
+    setCachedTokenCount(systemKey, systemTokensObj);
   }
   const systemTokens = systemTokensObj.value;
 
@@ -3473,10 +3601,10 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   if (summaryChunks.length > 0) {
     if (injectionMode === 'system') {
       const chunkKey = `summary_sys_${session.id}_${summaryText.length}`;
-      let tokenObj = tokenCountCache.get(chunkKey);
+      let tokenObj = getCachedTokenCount(chunkKey);
       if (tokenObj === undefined) {
         tokenObj = await api.countTokensDetailed(`\n\n${summaryText}`, signal);
-        tokenCountCache.set(chunkKey, tokenObj);
+        setCachedTokenCount(chunkKey, tokenObj);
       }
       summaryTokens = tokenObj.value;
       if (!tokenObj.precise) summaryTokensPrecise = false;
@@ -3485,10 +3613,10 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
         const chunk = summaryChunks[idx];
         const chunkContent = `[Chat Summary - Event ${idx + 1}:\n${chunk.text}]`;
         const chunkKey = `chunk_hist_${chunk.id}_${chunk.text.length}`;
-        let chunkTokensObj = tokenCountCache.get(chunkKey);
+        let chunkTokensObj = getCachedTokenCount(chunkKey);
         if (chunkTokensObj === undefined) {
           chunkTokensObj = await api.countTokensDetailed(chunkContent, signal);
-          tokenCountCache.set(chunkKey, chunkTokensObj);
+          setCachedTokenCount(chunkKey, chunkTokensObj);
         }
         summaryTokens += chunkTokensObj.value + 4;
         if (!chunkTokensObj.precise) summaryTokensPrecise = false;
@@ -3506,10 +3634,10 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   for (const msg of pinnedMessages) {
     const contentText = getMessageTextForApi(msg);
     const msgKey = `msg_${msg.id}_${contentText.length}`;
-    let tokenObj = tokenCountCache.get(msgKey);
+    let tokenObj = getCachedTokenCount(msgKey);
     if (tokenObj === undefined) {
       tokenObj = await api.countTokensDetailed(contentText, signal);
-      tokenCountCache.set(msgKey, tokenObj);
+      setCachedTokenCount(msgKey, tokenObj);
     }
     pinnedTokens += tokenObj.value + 4;
     if (!tokenObj.precise) pinnedTokensPrecise = false;
@@ -3523,10 +3651,10 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   if (rawPhi && rawPhi.trim()) {
     phiText = replaceCharUserMacros(rawPhi.trim(), character.name || 'Assistant', userName);
     const phiKey = `phi_${character.id}_${phiText.length}`;
-    let phiTokensObj = tokenCountCache.get(phiKey);
+    let phiTokensObj = getCachedTokenCount(phiKey);
     if (phiTokensObj === undefined) {
       phiTokensObj = await api.countTokensDetailed(phiText, signal);
-      tokenCountCache.set(phiKey, phiTokensObj);
+      setCachedTokenCount(phiKey, phiTokensObj);
     }
     phiTokens = phiTokensObj.value;
     if (!phiTokensObj.precise) phiTokensPrecise = false;
@@ -3562,13 +3690,22 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   }
 
   // Count uncached messages (concurrency limit = 4)
-  const uncachedList = messagesMeta.filter(item => tokenCountCache.get(item.msgKey) === undefined);
+  const localMsgTokens = new Map();
+  const uncachedList = messagesMeta.filter(item => {
+    const cached = getCachedTokenCount(item.msgKey);
+    if (cached !== undefined) {
+      localMsgTokens.set(item.msgKey, cached);
+      return false;
+    }
+    return true;
+  });
   const batchSize = 4;
   for (let i = 0; i < uncachedList.length; i += batchSize) {
     const batch = uncachedList.slice(i, i + batchSize);
     await Promise.all(batch.map(async (item) => {
       const res = await api.countTokensDetailed(item.contentText, signal);
-      tokenCountCache.set(item.msgKey, res);
+      localMsgTokens.set(item.msgKey, res);
+      setCachedTokenCount(item.msgKey, res);
     }));
   }
 
@@ -3579,7 +3716,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
 
   for (let i = messagesMeta.length - 1; i >= 0; i--) {
     const item = messagesMeta[i];
-    const cachedItem = tokenCountCache.get(item.msgKey);
+    const cachedItem = localMsgTokens.get(item.msgKey) || tokenCountCache.get(item.msgKey);
     const tokens = cachedItem ? cachedItem.value : 0;
     const tokensWithOverhead = tokens + 4; // Add message wrapper overhead (~4 tokens)
 
@@ -3645,7 +3782,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
   // Calculate tokens of ALL unsummarized history messages
   let fullHistoryMetaTokens = 0;
   for (const item of messagesMeta) {
-    const cachedItem = tokenCountCache.get(item.msgKey);
+    const cachedItem = localMsgTokens.get(item.msgKey) || tokenCountCache.get(item.msgKey);
     const tokens = cachedItem ? cachedItem.value : 0;
     fullHistoryMetaTokens += tokens + 4;
   }
@@ -3675,7 +3812,7 @@ async function computeContextAndTrimHistory(character, session, signal = null, o
 
   // 2. Add unsummarized messages (both excluded and in-window)
   for (const item of messagesMeta) {
-    const cachedItem = tokenCountCache.get(item.msgKey);
+    const cachedItem = localMsgTokens.get(item.msgKey) || tokenCountCache.get(item.msgKey);
     const tokens = cachedItem ? cachedItem.value : 0;
     const inWin = trimmedIds.has(item.msg.id);
     const msgIndex = session.messages.findIndex(m => m.id === item.msg.id);
@@ -3748,8 +3885,11 @@ function buildCharacterAssistantPrefill(settings, jailbreakOverride = null) {
   const jailbreakPrefill = resolveJailbreakPrefill(settings, jailbreakOverride, false);
   if (jailbreakPrefill) {
     const jb = unescapeString(jailbreakPrefill);
-    // Avoid duplicating the opening tag when both sources provide it.
-    if (prefill && jb.startsWith(prefill)) {
+    // Avoid duplicating the opening tag when both sources provide it (ignoring trailing whitespace/case).
+    if (prefill && (
+      jb.startsWith(prefill) ||
+      (settings.force_reasoning && settings.reasoning_tag_open && prefill.trim() && jb.trimStart().toLowerCase().startsWith(prefill.trim().toLowerCase()))
+    )) {
       prefill = jb;
     } else {
       prefill += jb;
@@ -3882,10 +4022,10 @@ async function buildApiMessages(character, session, options = {}) {
     systemContent += `\n\n[MANDATORY FORMATTING RULES]\n${formattingInstructions.join("\n")}`;
   }
 
-  // Inject mood indicators if enabled
-  if (session.indicators?.enabled && session.indicators.list?.length > 0) {
-    const statusStr = session.indicators.list.map(ind => `${ind.name}: ${ind.value}%`).join('\n');
-    systemContent += `\n\n[CURRENT MOOD STATUS]\n${statusStr}`;
+  // Inject Novelty Ledger (explored continuations from previous chats) if enabled
+  const ledgerContext = noveltyLedgerService.getLedgerPromptContext(character.id, session.id, character.name, userName);
+  if (ledgerContext) {
+    systemContent += `\n\n${ledgerContext}`;
   }
 
   // Apply Gemma 4 thinking style directive if experimental toggle is enabled and reasoning effort is Lite (medium)
@@ -4153,6 +4293,625 @@ function clearMessages() {
   emptyState = null;
 }
 
+const CHAT_BTW_OFF_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
+const CHAT_BTW_RESTORE_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const CHAT_BENTO_TRIGGER_ICON = `<svg class="chat-trigger-grid-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="1.5" y="1.5" width="5" height="5" rx="1.4"/><rect x="9.5" y="1.5" width="5" height="5" rx="1.4" opacity="0.65"/><rect x="1.5" y="9.5" width="5" height="5" rx="1.4" opacity="0.65"/><rect x="9.5" y="9.5" width="5" height="5" rx="1.4"/></svg>`;
+
+function closeChatActionsCloud(el) {
+  const anchor = el?.querySelector('.chat-actions-anchor');
+  const cloud = el?.querySelector('.chat-actions-cloud');
+  if (!anchor || !cloud) return;
+  document.getElementById('global-custom-tooltip')?.classList.add('hidden');
+  if (anchor._closeTimer) {
+    clearTimeout(anchor._closeTimer);
+    anchor._closeTimer = null;
+  }
+  cloud.classList.remove('is-expanded');
+  if (anchor._elevateTimer) clearTimeout(anchor._elevateTimer);
+  anchor._elevateTimer = setTimeout(() => {
+    anchor._elevateTimer = null;
+    if (!cloud.classList.contains('is-expanded')) {
+      el.classList.remove('has-elevated-actions');
+      el.closest('.btw-branch-group')?.classList.remove('has-elevated-actions');
+      cloud.classList.remove('open-upward');
+      cloud.style.removeProperty('--bento-shift-x');
+    }
+  }, 460);
+}
+
+async function toggleChatMessageBtw(msg, el, character) {
+  if (!msg || !el || !appState.currentChat) return;
+  if (appState.isGenerating) {
+    showToast('Please wait for generation to finish', 'warning');
+    return;
+  }
+
+  const nextIsBtw = !msg.isBtw;
+  document.getElementById('global-custom-tooltip')?.classList.add('hidden');
+  msg.isBtw = nextIsBtw;
+  delete msg.btw_turn_id;
+
+  chatStore.updateMessage(msg.id, { isBtw: nextIsBtw, btw_turn_id: null });
+  await chatStore.saveCurrentSession();
+
+  el.classList.toggle('btw-message', nextIsBtw);
+  if (nextIsBtw) {
+    el.dataset.btwManual = '1';
+  } else {
+    delete el.dataset.btwManual;
+  }
+
+  if (nextIsBtw) {
+    el.querySelectorAll('.length-limit-notice').forEach(n => n.remove());
+    el.querySelectorAll('.continuation-options').forEach(o => o.remove());
+  }
+
+  populateChatActionsCloud(el, msg, character);
+  renderMessageSwipeControls(el, msg);
+
+  syncBtwCollapseGroups(messagesContainer, {
+    messageSelector: '.message',
+    btwSelector: '.message.btw-message',
+    toggleClass: 'btw-collapse-toggle',
+    groupClass: 'btw-branch-group',
+    userSelector: '.message.user',
+    keepExpandedEl: nextIsBtw ? el : null,
+  });
+
+  updateRegenerateVisibility();
+  updateContinueVisibility();
+  updateContextIndicator(false, true);
+
+  showToast(
+    nextIsBtw ? 'Moved to /btw — excluded from prompt' : 'Restored to prompt history',
+    'info'
+  );
+}
+
+function populateChatActionsCloud(el, msg, character = null) {
+  const anchorEl = el.querySelector('.chat-actions-anchor');
+  if (!anchorEl) return;
+
+  const isUser = msg.role === 'user';
+  const isBtw = !!msg.isBtw;
+  const isShowingTranslation = !!(msg.translated_content && !msg.show_original);
+
+  // Clean up previous listeners/timers when re-rendering (e.g., after /btw toggle)
+  if (anchorEl._bentoAbortController) {
+    anchorEl._bentoAbortController.abort();
+  }
+  if (anchorEl._closeTimer) {
+    clearTimeout(anchorEl._closeTimer);
+    anchorEl._closeTimer = null;
+  }
+  if (anchorEl._elevateTimer) {
+    clearTimeout(anchorEl._elevateTimer);
+    anchorEl._elevateTimer = null;
+  }
+  el.classList.remove('has-elevated-actions');
+  el.closest('.btw-branch-group')?.classList.remove('has-elevated-actions');
+
+  const ac = new AbortController();
+  anchorEl._bentoAbortController = ac;
+
+  anchorEl.classList.toggle('is-btw', isBtw);
+
+  const chevronSvg = isUser
+    ? `<svg class="chat-trigger-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`
+    : `<svg class="chat-trigger-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>`;
+
+  const triggerGlyph = isBtw
+    ? `<span class="chat-trigger-btw-tag">/btw</span>`
+    : CHAT_BENTO_TRIGGER_ICON;
+
+  const triggerInner = isUser
+    ? `${chevronSvg}${triggerGlyph}`
+    : `${triggerGlyph}${chevronSvg}`;
+
+  anchorEl.innerHTML = `
+    <div class="chat-actions-cloud ${isUser ? 'is-user' : 'is-assistant'}${isBtw ? ' is-btw' : ''}">
+      <div class="chat-actions-trigger" aria-hidden="true">${triggerInner}</div>
+      <div class="chat-actions-bento" role="toolbar" aria-label="Message actions">
+        ${(!isBtw && !isUser) ? `
+        <button class="chat-bento-btn btn-regenerate hidden" type="button" data-custom-tooltip="Regenerate response" data-tooltip-delay="2000" aria-label="Regenerate">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M1 4v6h6M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
+          </svg>
+          <span class="bento-label">Regenerate</span>
+        </button>
+        <button class="chat-bento-btn btn-continue-msg hidden ${msg.finish_reason === 'length' ? 'highlight' : ''}" type="button" data-custom-tooltip="Continue generation" data-tooltip-delay="2000" aria-label="Continue">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="5 3 19 12 5 21 5 3"/>
+            <line x1="19" y1="5" x2="19" y2="19"/>
+          </svg>
+          <span class="bento-label">Continue</span>
+        </button>
+        ` : ''}
+        ${isBtw ? '' : `
+        <button class="chat-bento-btn btn-edit-msg" type="button" data-custom-tooltip="Edit message" data-tooltip-delay="2000" aria-label="Edit">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+          </svg>
+          <span class="bento-label">Edit</span>
+        </button>
+        <button class="chat-bento-btn btn-branch-msg" type="button" data-custom-tooltip="Branch from this message" data-tooltip-delay="2000" aria-label="Branch">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="6" y1="3" x2="6" y2="15"/>
+            <circle cx="18" cy="6" r="3"/>
+            <circle cx="6" cy="18" r="3"/>
+            <path d="M18 9a9 9 0 0 1-9 9"/>
+          </svg>
+          <span class="bento-label">Branch</span>
+        </button>
+        `}
+        <button class="chat-bento-btn btn-translate-msg${isShowingTranslation ? ' is-active' : ''}" type="button" data-custom-tooltip="${isShowingTranslation ? 'Show original text' : 'Translate message'}" data-tooltip-delay="2000" aria-label="${isShowingTranslation ? 'Original' : 'Translate'}">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            <text x="12" y="15" font-family="sans-serif" font-size="10" font-weight="bold" text-anchor="middle" stroke="none" fill="currentColor">あ</text>
+          </svg>
+          <span class="bento-label">${isShowingTranslation ? 'Original' : 'Translate'}</span>
+        </button>
+        <button class="chat-bento-btn btn-copy" type="button" data-custom-tooltip="Copy" data-tooltip-delay="2000" aria-label="Copy">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <span class="bento-label">Copy</span>
+        </button>
+        ${isBtw ? '' : `
+        <button class="chat-bento-btn btn-ai-comment" type="button" data-custom-tooltip="AI Comment" data-tooltip-delay="2000" aria-label="AI Comment">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+            <path d="M12 7l1.5 3 3.5.5-2.5 2.5.5 3.5-3-1.5-3 1.5.5-3.5-2.5-2.5 3.5-.5z"/>
+          </svg>
+          <span class="bento-label">Comment</span>
+        </button>
+        ${isUser ? '' : `
+        <button class="chat-bento-btn btn-illustrate-msg" type="button" data-custom-tooltip="Generate Illustration" data-tooltip-delay="2000" aria-label="Generate Illustration">
+          <svg viewBox="0 0 512 512" fill="currentColor" class="bento-brush-icon">
+            <g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)">
+              <path d="M4903 4956 c-305 -96 -1216 -820 -2401 -1909 l-292 -269 79 -87 c44 -47 212 -217 373 -378 l293 -291 140 155 c835 927 1486 1719 1807 2198 157 234 229 397 214 479 -9 48 -49 93 -94 106 -47 13 -67 12 -119 -4z"/>
+              <path d="M1830 2414 c-107 -104 -195 -192 -195 -195 0 -3 173 -181 384 -395 l383 -389 129 135 c71 74 156 164 188 200 l59 65 -377 384 -377 384 -194 -189z"/>
+              <path d="M1320 2019 c-344 -73 -553 -224 -685 -494 -59 -119 -90 -222 -136 -440 -93 -441 -157 -541 -369 -576 -39 -7 -82 -20 -95 -31 -52 -41 -39 -125 25 -158 60 -31 288 -97 426 -124 490 -95 935 -24 1229 198 238 179 415 463 491 788 l18 78 -385 387 c-221 223 -392 389 -404 390 -11 1 -63 -7 -115 -18z"/>
+            </g>
+          </svg>
+        </button>
+        `}
+        `}
+        <button class="chat-bento-btn btn-toggle-btw${isBtw ? ' is-active' : ''}" type="button" data-custom-tooltip="${isBtw ? 'Restore from /btw to prompt' : 'Move to /btw (exclude from prompt)'}" data-tooltip-delay="2000" aria-label="${isBtw ? 'Restore from /btw' : 'Move to /btw'}">
+          ${isBtw ? CHAT_BTW_RESTORE_ICON : CHAT_BTW_OFF_ICON}
+          <span class="bento-label">${isBtw ? 'Restore' : '/btw'}</span>
+        </button>
+        <button class="chat-bento-btn btn-delete-msg delete" type="button" data-custom-tooltip="Delete message" data-tooltip-delay="2000" aria-label="Delete">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
+          </svg>
+          <span class="bento-label">Delete</span>
+        </button>
+      </div>
+    </div>
+  `;
+
+  const cloudEl = anchorEl.querySelector('.chat-actions-cloud');
+  const openCloud = () => {
+    if (!cloudEl) return;
+    if (anchorEl._closeTimer) {
+      clearTimeout(anchorEl._closeTimer);
+      anchorEl._closeTimer = null;
+    }
+    if (anchorEl._elevateTimer) {
+      clearTimeout(anchorEl._elevateTimer);
+      anchorEl._elevateTimer = null;
+    }
+
+    if (!cloudEl.classList.contains('is-expanded')) {
+      const scrollRect = messagesContainer?.getBoundingClientRect();
+      const anchorRect = anchorEl.getBoundingClientRect();
+      const computed = getComputedStyle(cloudEl);
+      const bentoW = parseFloat(computed.getPropertyValue('--bento-w')) || 284;
+      const bentoH = parseFloat(computed.getPropertyValue('--bento-h')) || 122;
+
+      if (scrollRect) {
+        const dockEl = document.querySelector('#chat-input-area .chat-input-dock') || document.getElementById('chat-input-area');
+        const headerBtn = document.getElementById('btn-toggle-sidebar');
+        const dockTop = dockEl ? dockEl.getBoundingClientRect().top : scrollRect.bottom;
+        const headerBottom = headerBtn ? headerBtn.getBoundingClientRect().bottom + 8 : scrollRect.top + 68;
+
+        const bottomBound = Math.min(scrollRect.bottom, dockTop - 8, window.innerHeight);
+        const topBound = Math.max(scrollRect.top, headerBottom);
+        const spaceBelow = bottomBound - anchorRect.top;
+        const spaceAbove = anchorRect.bottom - topBound;
+        cloudEl.classList.toggle('open-upward', spaceBelow < bentoH + 6 && spaceAbove > spaceBelow);
+
+        let shiftX = 0;
+        if (isUser) {
+          const leftOverflow = (scrollRect.left + 12) - (anchorRect.right - bentoW);
+          if (leftOverflow > 0) shiftX = -Math.min(leftOverflow, bentoW - 52);
+        } else {
+          const rightOverflow = (anchorRect.left + bentoW) - (scrollRect.right - 12);
+          if (rightOverflow > 0) shiftX = -Math.min(rightOverflow, bentoW - 52);
+        }
+        cloudEl.style.setProperty('--bento-shift-x', `${shiftX}px`);
+      }
+
+      el.classList.add('has-elevated-actions');
+      el.closest('.btw-branch-group')?.classList.add('has-elevated-actions');
+      cloudEl.classList.add('is-expanded');
+    }
+  };
+
+  const scheduleCloseCloud = () => {
+    if (anchorEl._closeTimer) clearTimeout(anchorEl._closeTimer);
+    anchorEl._closeTimer = setTimeout(() => {
+      anchorEl._closeTimer = null;
+      if (!anchorEl.matches(':hover')) {
+        closeChatActionsCloud(el);
+      }
+    }, 115);
+  };
+
+  anchorEl.addEventListener('pointerenter', openCloud, { signal: ac.signal });
+  anchorEl.addEventListener('pointerleave', scheduleCloseCloud, { signal: ac.signal });
+  cloudEl?.querySelector('.chat-actions-trigger')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openCloud();
+  }, { signal: ac.signal });
+
+  // Translate button
+  const translateBtn = anchorEl.querySelector('.btn-translate-msg');
+  translateBtn?.addEventListener('click', async () => {
+    const settings = settingsStore.get();
+    const contentEl = el.querySelector('.message-text');
+    const target = msg.role === 'user' ? (settings.outgoing_target_language || 'English') : (settings.target_language || 'Russian');
+
+    const syncTranslateBtnLabel = () => {
+      const showingTrans = !!(msg.translated_content && !msg.show_original);
+      translateBtn.classList.toggle('is-active', showingTrans);
+      translateBtn.setAttribute('data-custom-tooltip', showingTrans ? 'Show original text' : 'Translate message');
+      const lbl = translateBtn.querySelector('.bento-label');
+      if (lbl) lbl.textContent = showingTrans ? 'Original' : 'Translate';
+    };
+
+    // If already translated, toggle between original and translated
+    if (msg.translated_content) {
+      msg.show_original = !msg.show_original;
+      chatStore.updateMessage(msg.id, { show_original: msg.show_original });
+      await chatStore.saveCurrentSession();
+      syncTranslateBtnLabel();
+
+      const newDisplayContent = msg.show_original ? msg.content : msg.translated_content;
+
+      contentEl.classList.add('block-replacing-out');
+      setTimeout(() => {
+        let html = '';
+        if (msg.thinking) html += createThinkingBlockHTML(msg.thinking, false, settings.glm47_support, msg.thinking_time || 0, settings.reasoning_effort, settings.max_tokens);
+        const cleaned = stripJsonBlocks(newDisplayContent, false);
+        let formatted = renderMarkdown(cleaned);
+        formatted = processCharacterMentions(formatted);
+        html += formatted;
+        contentEl.innerHTML = html;
+        contentEl.classList.remove('block-replacing-out');
+        contentEl.classList.add('block-replacing-in');
+        setTimeout(() => contentEl.classList.remove('block-replacing-in'), 400);
+      }, 300);
+      return;
+    }
+
+    // Ensure spans exist for the replacement effect
+    if (!contentEl.querySelector('.word-blur')) {
+      const displayContent = (msg.translated_content && !msg.show_original) ? msg.translated_content : msg.content;
+      const cleaned = stripJsonBlocks(displayContent, false);
+      let formatted = renderMarkdown(cleaned);
+      formatted = processCharacterMentions(formatted);
+      contentEl.innerHTML = wrapWordsInSpans(formatted);
+    }
+
+    const translated = await performStreamingTranslation(contentEl, msg.content, target);
+    if (translated) {
+      msg.translated_content = translated;
+      msg.show_original = false;
+      chatStore.updateMessage(msg.id, { translated_content: translated, show_original: false });
+      await chatStore.saveSession(appState.currentChat);
+      syncTranslateBtnLabel();
+    }
+  });
+
+  // Copy button
+  anchorEl.querySelector('.btn-copy')?.addEventListener('click', () => {
+    const copyContent = (msg.translated_content && !msg.show_original) ? msg.translated_content : msg.content;
+    navigator.clipboard.writeText(copyContent);
+    showToast('Copied to clipboard');
+  });
+
+  // /btw toggle button
+  anchorEl.querySelector('.btn-toggle-btw')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleChatMessageBtw(msg, el, character);
+  });
+
+  // Delete button
+  anchorEl.querySelector('.btn-delete-msg')?.addEventListener('click', () => {
+    if (el.classList.contains('is-deleting')) return;
+    closeChatActionsCloud(el);
+    const btwGroup = el.closest('.btw-branch-group');
+    chatStore.deleteMessage(msg.id);
+
+    if (appState.suggestionsAbortController) {
+      appState.suggestionsAbortController.abort();
+      appState.suggestionsAbortController = null;
+    }
+
+    const options = messagesContainer.querySelectorAll('.continuation-options');
+    options.forEach(opt => opt.remove());
+
+    if (Array.isArray(el._branchMarkers) && el._branchMarkers.length > 0) {
+      el._branchMarkers.forEach(marker => {
+        if (marker && marker.isConnected) {
+          animateRemoveMessage(marker);
+        }
+      });
+    }
+
+    animateRemoveMessage(el, () => {
+      if (btwGroup && btwGroup.isConnected) {
+        const remaining = btwGroup.querySelectorAll('.message');
+        const toggleEl = btwGroup.previousElementSibling;
+        if (remaining.length === 0) {
+          if (toggleEl?.classList.contains('btw-collapse-toggle')) toggleEl.remove();
+          btwGroup.remove();
+        } else if (toggleEl?.classList.contains('btw-collapse-toggle')) {
+          const qCount = countBtwGroupItems(btwGroup, '.message.user');
+          const expanded = btwGroup.dataset.collapsed !== '1' && !btwGroup.classList.contains('is-collapsed');
+          toggleEl.textContent = formatBtwCollapseText(qCount, expanded);
+        }
+      }
+      updateRegenerateVisibility();
+      updateContinueVisibility();
+    });
+
+    chatStore.saveCurrentSession();
+    updateRegenerateVisibility();
+    updateContinueVisibility();
+    updateContextIndicator();
+  });
+
+  // Edit button
+  anchorEl.querySelector('.btn-edit-msg')?.addEventListener('click', () => {
+    closeChatActionsCloud(el);
+    enterEditMode(msg, el);
+  });
+
+  // Branch button
+  anchorEl.querySelector('.btn-branch-msg')?.addEventListener('click', () => {
+    closeChatActionsCloud(el);
+    branchCharacterChat(msg);
+  });
+
+  // AI Comment button
+  anchorEl.querySelector('.btn-ai-comment')?.addEventListener('click', () => {
+    closeChatActionsCloud(el);
+    requestAiComment(msg, character || appState.currentCharacter);
+  });
+
+  // Paintbrush (manual illustration) button
+  anchorEl.querySelector('.btn-illustrate-msg')?.addEventListener('click', () => {
+    closeChatActionsCloud(el);
+    const activeChar = appState.currentCharacter;
+    const session = appState.currentChat;
+    if (!activeChar || !session) {
+      showToast('Please select a character first', 'error');
+      return;
+    }
+
+    const freshSettings = settingsStore.get();
+    if (!freshSettings.comfyui_enabled) {
+      showToast('ComfyUI is disabled in settings', 'warning');
+      return;
+    }
+
+    showToast('Starting manual image generation...', 'success');
+    triggerAutomaticImageGeneration(activeChar, session, msg.content, msg);
+  });
+
+  // Regenerate button
+  anchorEl.querySelector('.btn-regenerate')?.addEventListener('click', () => {
+    closeChatActionsCloud(el);
+    regenerateResponse(msg, el);
+  });
+
+  // Continue button
+  anchorEl.querySelector('.btn-continue-msg')?.addEventListener('click', () => {
+    closeChatActionsCloud(el);
+    continueAssistantMessage(msg, el);
+  });
+}
+
+function extractSwipeSnapshot(msg) {
+  return {
+    content: msg.content ?? '',
+    thinking: msg.thinking ?? null,
+    thinking_time: msg.thinking_time || 0,
+    translated_content: msg.translated_content ?? null,
+    show_original: !!msg.show_original,
+    original_text: msg.original_text ?? null,
+    finish_reason: msg.finish_reason ?? null,
+    options: Array.isArray(msg.options) ? [...msg.options] : null,
+    timestamp: msg.timestamp || new Date().toISOString(),
+  };
+}
+
+function applySwipeSnapshotToMsg(msg, snap) {
+  if (!msg || !snap) return;
+  msg.content = snap.content ?? '';
+  msg.thinking = snap.thinking ?? null;
+  msg.thinking_time = snap.thinking_time || 0;
+  msg.translated_content = snap.translated_content ?? null;
+  msg.show_original = !!snap.show_original;
+  msg.original_text = snap.original_text ?? null;
+  msg.finish_reason = snap.finish_reason ?? null;
+  msg.options = Array.isArray(snap.options) ? [...snap.options] : null;
+  if (snap.timestamp) msg.timestamp = snap.timestamp;
+}
+
+function buildMessageDisplayHtml(msg, isStreaming = false) {
+  const settings = settingsStore.get();
+  let contentHtml = '';
+  let msgThinking = msg.thinking;
+  let msgContent = (msg.translated_content && !msg.show_original) ? msg.translated_content : msg.content;
+
+  if (!msgThinking && msgContent && hasInlineThinkingTag(msgContent, settings.reasoning_tag_open, settings.reasoning_tag_close)) {
+    const parsed = parseThinking(msgContent, settings.reasoning_tag_open, settings.reasoning_tag_close);
+    if (parsed.thinking) {
+      msgThinking = parsed.thinking;
+      msgContent = parsed.content;
+    }
+  }
+
+  if (msgThinking) {
+    msgContent = stripLeadingThinkingTags(msgContent, settings.reasoning_tag_open, settings.reasoning_tag_close);
+    contentHtml += createThinkingBlockHTML(msgThinking, false, false, msg.thinking_time || 0, settings.reasoning_effort, settings.max_tokens);
+  }
+
+  const cleanedContent = stripJsonBlocks(msgContent, isStreaming);
+  let formatted = renderMarkdown(cleanedContent);
+  formatted = processCharacterMentions(formatted);
+  contentHtml += formatted;
+  return contentHtml;
+}
+
+function renderMessageSwipeControls(msgEl, msg, { isStreaming = false } = {}) {
+  const metaEl = msgEl?.querySelector('.message-meta');
+  if (!metaEl) return;
+
+  const existing = metaEl.querySelector('.msg-swipe-controls');
+  const shouldShow = !msg.isBtw && msg.role === 'assistant' && Array.isArray(msg.swipes) && msg.swipes.length > 1;
+
+  if (!shouldShow) {
+    existing?.remove();
+    return;
+  }
+
+  const total = msg.swipes.length;
+  const current = Math.max(0, Math.min(Number.isInteger(msg.swipe_index) ? msg.swipe_index : total - 1, total - 1));
+  const atStart = current <= 0;
+  const atEnd = current >= total - 1;
+
+  let controls = existing;
+  if (!controls) {
+    controls = document.createElement('div');
+    controls.className = 'msg-swipe-controls';
+    controls.innerHTML = `
+      <button class="btn-msg-swipe btn-msg-swipe-prev" type="button" aria-label="Previous version" data-custom-tooltip="Previous version" data-tooltip-delay="1200">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="msg-swipe-counter"></span>
+      <button class="btn-msg-swipe btn-msg-swipe-next" type="button" aria-label="Next version" data-custom-tooltip="Next version" data-tooltip-delay="1200">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    `;
+    controls.querySelector('.btn-msg-swipe-prev')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchMessageSwipe(msg, msgEl, -1);
+    });
+    controls.querySelector('.btn-msg-swipe-next')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchMessageSwipe(msg, msgEl, 1);
+    });
+    metaEl.appendChild(controls);
+  }
+
+  controls.classList.toggle('is-streaming', isStreaming);
+  const counterEl = controls.querySelector('.msg-swipe-counter');
+  if (counterEl) counterEl.textContent = `${current + 1} / ${total}`;
+
+  const prevBtn = controls.querySelector('.btn-msg-swipe-prev');
+  const nextBtn = controls.querySelector('.btn-msg-swipe-next');
+  if (prevBtn) prevBtn.disabled = isStreaming || atStart;
+  if (nextBtn) nextBtn.disabled = isStreaming || atEnd;
+}
+
+async function switchMessageSwipe(msg, msgEl, direction) {
+  if (!msg || !msgEl || appState.isGenerating) return;
+  if (!Array.isArray(msg.swipes) || msg.swipes.length <= 1) return;
+
+  const currentIdx = Number.isInteger(msg.swipe_index) ? msg.swipe_index : msg.swipes.length - 1;
+  const nextIdx = currentIdx + direction;
+  if (nextIdx < 0 || nextIdx >= msg.swipes.length) return;
+
+  document.getElementById('global-custom-tooltip')?.classList.add('hidden');
+  closeChatActionsCloud(msgEl);
+
+  // Persist any latest state of the outgoing swipe before switching
+  chatStore.syncActiveSwipe(msg);
+
+  msg.swipe_index = nextIdx;
+  applySwipeSnapshotToMsg(msg, msg.swipes[nextIdx]);
+  if (appState.currentChat) {
+    appState.currentChat.updated_at = new Date().toISOString();
+  }
+
+  const contentEl = msgEl.querySelector('.message-text');
+  const bubbleEl = msgEl.querySelector('.message-content');
+  if (contentEl) {
+    const newHtml = buildMessageDisplayHtml(msg, false);
+    const swapClass = direction < 0 ? 'swipe-swap-prev' : 'swipe-swap-next';
+    const updateDom = () => {
+      contentEl.innerHTML = newHtml;
+      contentEl.classList.remove('swipe-swap-prev', 'swipe-swap-next');
+      void contentEl.offsetWidth;
+      contentEl.classList.add(swapClass);
+      clearTimeout(contentEl._swipeSwapTimer);
+      contentEl._swipeSwapTimer = setTimeout(() => {
+        contentEl.classList.remove('swipe-swap-prev', 'swipe-swap-next');
+      }, 260);
+    };
+
+    if (bubbleEl) {
+      bubbleEl.classList.remove('thinking-only');
+      smoothResize(bubbleEl, updateDom);
+    } else {
+      updateDom();
+    }
+  }
+
+  // Update timestamp display for this swipe
+  const timeEl = msgEl.querySelector('.message-time');
+  if (timeEl && msg.timestamp) {
+    timeEl.dataset.timestamp = msg.timestamp;
+    timeEl.setAttribute('data-custom-tooltip', formatExactTime(msg.timestamp));
+    timeEl.textContent = formatTime(msg.timestamp);
+  }
+
+  // Sync Translate & Continue button states inside Bento
+  const translateBtn = msgEl.querySelector('.btn-translate-msg');
+  if (translateBtn) {
+    const showingTrans = !!(msg.translated_content && !msg.show_original);
+    translateBtn.classList.toggle('is-active', showingTrans);
+    translateBtn.setAttribute('data-custom-tooltip', showingTrans ? 'Show original text' : 'Translate message');
+    const lbl = translateBtn.querySelector('.bento-label');
+    if (lbl) lbl.textContent = showingTrans ? 'Original' : 'Translate';
+  }
+  const continueBtn = msgEl.querySelector('.btn-continue-msg');
+  if (continueBtn) {
+    continueBtn.classList.toggle('highlight', msg.finish_reason === 'length');
+  }
+
+  // Refresh length-limit notice and continuation options for the selected swipe
+  msgEl.querySelectorAll('.length-limit-notice').forEach(n => n.remove());
+  msgEl.querySelectorAll('.continuation-options').forEach(o => o.remove());
+  const promptMsgs = (appState.currentChat?.messages || []).filter(m => !m.isBtw);
+  const isLastMsg = promptMsgs[promptMsgs.length - 1]?.id === msg.id;
+  if (isLastMsg && msg.finish_reason === 'length') {
+    showLengthLimitNotice(msg, msgEl);
+  } else if (isLastMsg && msg.options && msg.options.length > 0) {
+    renderContinuationOptions(msgEl, msg.options);
+  }
+
+  renderMessageSwipeControls(msgEl, msg);
+  await chatStore.saveCurrentSession();
+  updateContextIndicator();
+}
+
 function appendMessage(msg, isStreaming = false, character = null) {
   const settings = settingsStore.get();
   // Remove empty state if present
@@ -4163,6 +4922,12 @@ function appendMessage(msg, isStreaming = false, character = null) {
   const el = document.createElement('div');
   el.className = `message ${msg.role} message-enter${isBtw ? ' btw-message' : ''}`;
   el.dataset.messageId = msg.id;
+  if (isBtw && !msg.btw_turn_id) {
+    el.dataset.btwManual = '1';
+  }
+  const clearEnterClass = () => el.classList.remove('message-enter');
+  el.addEventListener('animationend', clearEnterClass, { once: true });
+  setTimeout(clearEnterClass, 420);
 
   const isUser = msg.role === 'user';
   // Use passed character or fallback to global (not ideal but safe for non-leaking cases)
@@ -4186,7 +4951,7 @@ function appendMessage(msg, isStreaming = false, character = null) {
   let msgContent = (msg.translated_content && !msg.show_original) ? msg.translated_content : msg.content;
 
   // Auto-recovery: if the message has no thinking block saved, but the content contains tags, parse them!
-  if (!msgThinking && msgContent && (/<(?:think|thought|reasoning|\|?channel\|?>?thought)/i.test(msgContent) || /\[(?:think(?:ing)?|reasoning)\]/i.test(msgContent))) {
+  if (!msgThinking && msgContent && hasInlineThinkingTag(msgContent, settings.reasoning_tag_open, settings.reasoning_tag_close)) {
     const parsed = parseThinking(msgContent, settings.reasoning_tag_open, settings.reasoning_tag_close);
     if (parsed.thinking) {
       msgThinking = parsed.thinking;
@@ -4195,7 +4960,7 @@ function appendMessage(msg, isStreaming = false, character = null) {
   }
 
   if (msgThinking) {
-    msgContent = stripLeadingThinkingTags(msgContent, settings.reasoning_tag_open);
+    msgContent = stripLeadingThinkingTags(msgContent, settings.reasoning_tag_open, settings.reasoning_tag_close);
     contentHtml += createThinkingBlockHTML(msgThinking, false, false, msg.thinking_time || 0, settings.reasoning_effort, settings.max_tokens);
   }
 
@@ -4238,230 +5003,19 @@ function appendMessage(msg, isStreaming = false, character = null) {
       ${swipeHtml}
       <div class="message-meta">
         <span class="message-time" data-timestamp="${msg.timestamp || ''}" data-custom-tooltip="${formatExactTime(msg.timestamp)}">${formatTime(msg.timestamp)}</span>
-        <div class="message-actions">
-          ${isBtw ? '' : `
-          <button class="btn-regenerate hidden" title="Regenerate">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M1 4v6h6M23 20v-6h-6"/><path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15"/>
-            </svg>
-          </button>
-          ${isUser ? '' : `
-          <button class="btn-continue-msg hidden ${msg.finish_reason === 'length' ? 'highlight' : ''}" title="Continue generation">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polygon points="5 3 19 12 5 21 5 3"/>
-              <line x1="19" y1="5" x2="19" y2="19"/>
-            </svg>
-          </button>
-          `}
-          <button class="btn-edit-msg" title="Edit">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
-            </svg>
-          </button>
-          <button class="btn-branch-msg" title="Branch from this message">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="6" y1="3" x2="6" y2="15"/>
-              <circle cx="18" cy="6" r="3"/>
-              <circle cx="6" cy="18" r="3"/>
-              <path d="M18 9a9 9 0 0 1-9 9"/>
-            </svg>
-          </button>
-          `}
-          <button class="btn-translate-msg" title="Translate">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
-              <text x="12" y="15" font-family="sans-serif" font-size="10" font-weight="bold" text-anchor="middle" stroke="none" fill="currentColor">あ</text>
-            </svg>
-          </button>
-          <button class="btn-copy" title="Copy">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
-              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
-            </svg>
-          </button>
-          ${isBtw ? '' : `
-          <button class="btn-ai-comment" title="AI Comment">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
-              <path d="M12 7l1.5 3 3.5.5-2.5 2.5.5 3.5-3-1.5-3 1.5.5-3.5-2.5-2.5 3.5-.5z"/>
-            </svg>
-          </button>
-          ${isUser ? '' : `
-          <button class="btn-illustrate-msg" title="Generate Illustration">
-            <svg viewBox="0 0 512 512" fill="currentColor" style="width: 14px; height: 14px;">
-              <g transform="translate(0.000000,512.000000) scale(0.100000,-0.100000)">
-                <path d="M4903 4956 c-305 -96 -1216 -820 -2401 -1909 l-292 -269 79 -87 c44 -47 212 -217 373 -378 l293 -291 140 155 c835 927 1486 1719 1807 2198 157 234 229 397 214 479 -9 48 -49 93 -94 106 -47 13 -67 12 -119 -4z"/>
-                <path d="M1830 2414 c-107 -104 -195 -192 -195 -195 0 -3 173 -181 384 -395 l383 -389 129 135 c71 74 156 164 188 200 l59 65 -377 384 -377 384 -194 -189z"/>
-                <path d="M1320 2019 c-344 -73 -553 -224 -685 -494 -59 -119 -90 -222 -136 -440 -93 -441 -157 -541 -369 -576 -39 -7 -82 -20 -95 -31 -52 -41 -39 -125 25 -158 60 -31 288 -97 426 -124 490 -95 935 -24 1229 198 238 179 415 463 491 788 l18 78 -385 387 c-221 223 -392 389 -404 390 -11 1 -63 -7 -115 -18z"/>
-              </g>
-            </svg>
-          </button>
-          `}
-          `}
-          <button class="btn-delete-msg delete" title="Delete">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
-            </svg>
-          </button>
-        </div>
+        <div class="chat-actions-anchor"></div>
       </div>
     </div>
   `;
 
-  // Translate button
-  el.querySelector('.btn-translate-msg')?.addEventListener('click', async () => {
-    const settings = settingsStore.get();
-    const contentEl = el.querySelector('.message-text');
-    const target = msg.role === 'user' ? (settings.outgoing_target_language || 'English') : (settings.target_language || 'Russian');
-
-    // If already translated, toggle between original and translated
-    if (msg.translated_content) {
-      msg.show_original = !msg.show_original;
-      chatStore.updateMessage(msg.id, { show_original: msg.show_original });
-      await chatStore.saveCurrentSession();
-
-      const newDisplayContent = msg.show_original ? msg.content : msg.translated_content;
-
-      // Update UI with a nice effect
-      contentEl.classList.add('block-replacing-out');
-      setTimeout(() => {
-        let html = '';
-        if (msg.thinking) html += createThinkingBlockHTML(msg.thinking, false, settings.glm47_support, msg.thinking_time || 0, settings.reasoning_effort, settings.max_tokens);
-        const cleaned = stripJsonBlocks(newDisplayContent, false);
-        let formatted = renderMarkdown(cleaned);
-        formatted = processCharacterMentions(formatted);
-        html += formatted;
-        contentEl.innerHTML = html;
-        contentEl.classList.remove('block-replacing-out');
-        contentEl.classList.add('block-replacing-in');
-        setTimeout(() => contentEl.classList.remove('block-replacing-in'), 400);
-      }, 300);
-      return;
-    }
-
-    // Ensure spans exist for the replacement effect
-    if (!contentEl.querySelector('.word-blur')) {
-      const displayContent = (msg.translated_content && !msg.show_original) ? msg.translated_content : msg.content;
-      const cleaned = stripJsonBlocks(displayContent, false);
-      let formatted = renderMarkdown(cleaned);
-      formatted = processCharacterMentions(formatted);
-      contentEl.innerHTML = wrapWordsInSpans(formatted);
-    }
-
-    const translated = await performStreamingTranslation(contentEl, msg.content, target);
-    if (translated) {
-      chatStore.updateMessage(msg.id, { translated_content: translated, show_original: false });
-      await chatStore.saveSession(appState.currentChat);
-    }
-  });
-
-  // Copy button
-  el.querySelector('.btn-copy')?.addEventListener('click', () => {
-    const copyContent = (msg.translated_content && !msg.show_original) ? msg.translated_content : msg.content;
-    navigator.clipboard.writeText(copyContent);
-    showToast('Copied to clipboard');
-  });
-
-  // Delete button
-  el.querySelector('.btn-delete-msg')?.addEventListener('click', () => {
-    if (el.classList.contains('is-deleting')) return;
-    const btwGroup = el.closest('.btw-branch-group');
-    chatStore.deleteMessage(msg.id);
-
-    // Abort suggestions generation if any
-    if (appState.suggestionsAbortController) {
-      appState.suggestionsAbortController.abort();
-      appState.suggestionsAbortController = null;
-    }
-
-    // Clear visible suggestions if they were for this message or because list changed
-    const options = messagesContainer.querySelectorAll('.continuation-options');
-    options.forEach(opt => opt.remove());
-
-    // Smoothly remove any branch markers attached to this message
-    if (Array.isArray(el._branchMarkers) && el._branchMarkers.length > 0) {
-      el._branchMarkers.forEach(marker => {
-        if (marker && marker.isConnected) {
-          animateRemoveMessage(marker);
-        }
-      });
-    }
-
-    animateRemoveMessage(el, () => {
-      if (btwGroup && btwGroup.isConnected) {
-        const remaining = btwGroup.querySelectorAll('.message');
-        const toggleEl = btwGroup.previousElementSibling;
-        if (remaining.length === 0) {
-          if (toggleEl?.classList.contains('btw-collapse-toggle')) toggleEl.remove();
-          btwGroup.remove();
-        } else if (toggleEl?.classList.contains('btw-collapse-toggle')) {
-          const qCount = btwGroup.querySelectorAll('.message.user').length || Math.max(1, Math.ceil(remaining.length / 2));
-          toggleEl.textContent = formatBtwCollapseText(qCount, !btwGroup.classList.contains('is-collapsed'));
-        }
-      }
-      updateRegenerateVisibility();
-      updateContinueVisibility();
-    });
-
-    chatStore.saveCurrentSession();
-    updateRegenerateVisibility();
-    updateContinueVisibility();
-    updateContextIndicator();
-  });
-
-  // Edit button
-  el.querySelector('.btn-edit-msg')?.addEventListener('click', () => {
-    enterEditMode(msg, el);
-  });
-
-  // Branch button
-  el.querySelector('.btn-branch-msg')?.addEventListener('click', () => {
-    branchCharacterChat(msg);
-  });
-
-  // AI Comment button
-  el.querySelector('.btn-ai-comment')?.addEventListener('click', () => {
-    requestAiComment(msg, character || appState.currentCharacter);
-  });
-
-  // Paintbrush (manual illustration) button
-  el.querySelector('.btn-illustrate-msg')?.addEventListener('click', () => {
-    const character = appState.currentCharacter;
-    const session = appState.currentChat;
-    if (!character || !session) {
-      showToast('Please select a character first', 'error');
-      return;
-    }
-
-    const freshSettings = settingsStore.get();
-    if (!freshSettings.comfyui_enabled) {
-      showToast('ComfyUI is disabled in settings', 'warning');
-      return;
-    }
-
-    showToast('Starting manual image generation...', 'success');
-    
-    // Trigger standard automatic generation flow targeting this message
-    triggerAutomaticImageGeneration(character, session, msg.content, msg);
-  });
+  populateChatActionsCloud(el, msg, character);
+  renderMessageSwipeControls(el, msg, { isStreaming });
 
   // Swipe listeners
   if (isFirstMessage && hasAltGreetings) {
     el.querySelector('.btn-swipe-left')?.addEventListener('click', () => swipeGreeting(msg.id, -1));
     el.querySelector('.btn-swipe-right')?.addEventListener('click', () => swipeGreeting(msg.id, 1));
   }
-
-  // Regenerate button
-  const btnRegen = el.querySelector('.btn-regenerate');
-  btnRegen?.addEventListener('click', () => {
-    regenerateResponse(msg, el);
-  });
-
-  // Continue button
-  const btnContinue = el.querySelector('.btn-continue-msg');
-  btnContinue?.addEventListener('click', () => {
-    continueAssistantMessage(msg, el);
-  });
 
   messagesContainer.appendChild(el);
 
@@ -4715,13 +5269,17 @@ window.scrollToBottom = scrollToBottom;
 // ─── Edit & Regenerate Logic ────────────────────────────────────────
 
 function updateRegenerateVisibility() {
-  // Only the last assistant message should have the regenerate button
+  // Only the last non-/btw assistant message should have the regenerate button (3x2 Bento hero)
+  messagesContainer.querySelectorAll('.chat-actions-cloud.has-latest-actions').forEach(c => {
+    c.classList.remove('has-latest-actions');
+  });
   const allMessages = messagesContainer.querySelectorAll('.message:not(.btw-message):not(.is-deleting)');
   allMessages.forEach(m => m.querySelector('.btn-regenerate')?.classList.add('hidden'));
 
   const lastMsg = allMessages[allMessages.length - 1];
   if (lastMsg && lastMsg.classList.contains('assistant') && !appState.isGenerating) {
     lastMsg.querySelector('.btn-regenerate')?.classList.remove('hidden');
+    lastMsg.querySelector('.chat-actions-cloud')?.classList.add('has-latest-actions');
   }
 }
 
@@ -4732,11 +5290,13 @@ export function updateContinueVisibility() {
   const lastMsg = allMessages[allMessages.length - 1];
   if (lastMsg && lastMsg.classList.contains('assistant') && !appState.isGenerating) {
     lastMsg.querySelector('.btn-continue-msg')?.classList.remove('hidden');
+    lastMsg.querySelector('.chat-actions-cloud')?.classList.add('has-latest-actions');
   }
 }
 
 export function showLengthLimitNotice(msg, msgElement) {
   if (!msgElement || !msgElement.isConnected) return;
+  msgElement.querySelector('.btn-continue-msg')?.classList.add('highlight');
   if (msgElement.querySelector('.length-limit-notice')) return;
 
   const notice = document.createElement('div');
@@ -4793,6 +5353,7 @@ export async function continueAssistantMessage(msg, msgElement) {
   // Remove existing notices or options from this message element
   msgElement.querySelectorAll('.length-limit-notice').forEach(n => n.remove());
   msgElement.querySelectorAll('.continuation-options').forEach(o => o.remove());
+  msgElement.querySelector('.btn-continue-msg')?.classList.remove('highlight');
 
   // Abort any pending background tasks
   if (appState.suggestionsAbortController) {
@@ -4886,7 +5447,7 @@ export async function continueAssistantMessage(msg, msgElement) {
       if (!isStreaming) return;
 
       try {
-        const isInlineThought = /<(?:think|thought|reasoning|\|?channel\|?>?thought)|\[(?:think(?:ing)?|reasoning)\]/i.test(continuedContent);
+        const isInlineThought = hasInlineThinkingTag(continuedContent, settings.reasoning_tag_open, settings.reasoning_tag_close);
         const useGLM = settings.glm47_support && !isInlineThought;
 
         let displayContent = continuedContent;
@@ -5008,7 +5569,7 @@ export async function continueAssistantMessage(msg, msgElement) {
 
         const finalizeContinuationUI = async () => {
           try {
-            const isInlineThought = /<(?:think|thought|reasoning|\|?channel\|?>?thought)|\[(?:think(?:ing)?|reasoning)\]/i.test(continuedContent);
+            const isInlineThought = hasInlineThinkingTag(continuedContent, settings.reasoning_tag_open, settings.reasoning_tag_close);
             const useGLM = settings.glm47_support && !isInlineThought;
             let parsedThinking = initialThinking;
             let parsedContent = continuedContent;
@@ -5079,8 +5640,10 @@ export async function continueAssistantMessage(msg, msgElement) {
             setChatActionState('send');
             if (headerCharStatus) resetCharStatus();
             updateChatHistory();
+            renderMessageSwipeControls(msgElement, assistantMsg, { isStreaming: false });
             updateRegenerateVisibility();
             updateContinueVisibility();
+            updateContextIndicator();
             smoothScrollChatToBottom(350);
           }
         };
@@ -5142,72 +5705,300 @@ export async function continueAssistantMessage(msg, msgElement) {
   }
 }
 
+function animateBubbleDimensions(el, startW, startH, endW, endH, { keepFinalWidth = false, durationMs = 240 } = {}) {
+  if (!el) return;
+  if (el._editAnimTimer) {
+    clearTimeout(el._editAnimTimer);
+    el._editAnimTimer = null;
+  }
+
+  const finish = () => {
+    if (el._editAnimTimer) {
+      clearTimeout(el._editAnimTimer);
+      el._editAnimTimer = null;
+    }
+    el.style.transition = '';
+    el.style.height = '';
+    el.style.overflow = '';
+    if (keepFinalWidth) {
+      el.style.width = `${Math.ceil(endW)}px`;
+    } else {
+      el.style.width = '';
+    }
+  };
+
+  if (Math.abs(startW - endW) < 1 && Math.abs(startH - endH) < 1) {
+    finish();
+    return;
+  }
+
+  el.style.transition = 'none';
+  el.style.width = `${startW}px`;
+  el.style.height = `${startH}px`;
+  el.style.overflow = 'hidden';
+  void el.offsetHeight;
+
+  el.style.transition = `width ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1), height ${durationMs}ms cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease, box-shadow 0.2s ease`;
+  el.style.width = `${Math.ceil(endW)}px`;
+  el.style.height = `${Math.ceil(endH)}px`;
+
+  const onEnd = (e) => {
+    if (e.target !== el || (e.propertyName !== 'width' && e.propertyName !== 'height')) return;
+    el.removeEventListener('transitionend', onEnd);
+    finish();
+  };
+  el.addEventListener('transitionend', onEnd);
+  el._editAnimTimer = setTimeout(() => {
+    el.removeEventListener('transitionend', onEnd);
+    finish();
+  }, durationMs + 60);
+}
+
+function resizeInlineEditTextarea(textarea, scrollContainer, { animate = false } = {}) {
+  if (!textarea) return;
+  const prevScrollTop = scrollContainer ? scrollContainer.scrollTop : 0;
+  const prevHeight = textarea.getBoundingClientRect().height;
+
+  textarea.style.transition = 'none';
+  textarea.style.height = '0px';
+  const nextHeight = Math.max(24, textarea.scrollHeight);
+
+  if (animate && prevHeight > 0 && Math.abs(nextHeight - prevHeight) > 1) {
+    textarea.style.height = `${prevHeight}px`;
+    void textarea.offsetHeight;
+    textarea.style.transition = 'height 0.16s cubic-bezier(0.16, 1, 0.3, 1)';
+    textarea.style.height = `${nextHeight}px`;
+  } else {
+    textarea.style.height = `${nextHeight}px`;
+  }
+
+  if (scrollContainer) {
+    scrollContainer.scrollTop = prevScrollTop;
+  }
+}
+
 function enterEditMode(msg, msgEl) {
+  if (!msgEl || msgEl.classList.contains('is-editing')) return;
+  if (appState.isGenerating && msgEl.querySelector('.streaming-cursor')) return;
+
+  const contentWrapper = msgEl.querySelector('.message-content');
   const contentEl = msgEl.querySelector('.message-text');
-  const originalHtml = contentEl.innerHTML;
-  const originalContent = msg.content;
+  const bodyEl = msgEl.querySelector('.message-body');
+  const metaEl = msgEl.querySelector('.message-meta');
+  if (!contentWrapper || !contentEl || !bodyEl || !metaEl) return;
 
-  // Create editor
-  const editor = document.createElement('div');
-  editor.className = 'message-edit-container';
-  editor.innerHTML = `
-    <textarea class="message-edit-textarea">${originalContent}</textarea>
-    <div class="edit-actions">
-      <button class="btn-cancel-edit btn-secondary small">Cancel</button>
-      <button class="btn-save-edit btn-primary small">Save</button>
-    </div>
-  `;
+  const isShowingTranslation = Boolean(msg.translated_content && !msg.show_original);
+  const originalContent = isShowingTranslation ? msg.translated_content : (msg.content || '');
 
-  contentEl.style.display = 'none';
-  msgEl.querySelector('.message-body').insertBefore(editor, msgEl.querySelector('.message-meta'));
+  // Measure starting geometry before switching to inline textarea
+  const startRect = contentWrapper.getBoundingClientRect();
+  const startWidth = startRect.width;
+  const startHeight = startRect.height;
+  const thinkingEl = contentEl.querySelector(':scope > .thinking-inline');
 
-  const textarea = editor.querySelector('.message-edit-textarea');
-  autoResizeTextarea(textarea);
-  textarea.focus();
-  textarea.selectionStart = textarea.value.length;
+  const isUser = msg.role === 'user';
+  const availableWidth = isUser
+    ? Math.max(240, Math.min(msgEl.clientWidth - 64, 620))
+    : Math.max(240, bodyEl.clientWidth || startWidth);
+  const targetWidth = Math.min(availableWidth, Math.max(Math.ceil(startWidth), Math.min(availableWidth, 280)));
 
-  textarea.addEventListener('input', () => autoResizeTextarea(textarea));
-
-  editor.querySelector('.btn-cancel-edit').addEventListener('click', () => {
-    editor.remove();
-    contentEl.style.display = 'block';
+  // Preserve rendered nodes (excluding the thinking block, which stays visible in place)
+  const savedNodes = document.createDocumentFragment();
+  Array.from(contentEl.childNodes).forEach(node => {
+    if (node === thinkingEl) return;
+    savedNodes.appendChild(node);
   });
 
-  editor.querySelector('.btn-save-edit').addEventListener('click', async () => {
-    const newContent = textarea.value.trim();
-    if (newContent && newContent !== originalContent) {
-      chatStore.updateMessage(msg.id, { content: newContent, translated_content: null });
-      await chatStore.saveCurrentSession();
+  // Snap to targetWidth with transitions disabled so scrollHeight is measured at the exact final width
+  contentWrapper.style.transition = 'none';
+  contentWrapper.style.width = `${targetWidth}px`;
+  contentWrapper.style.maxWidth = '100%';
+  contentWrapper.style.height = 'auto';
+  msgEl.classList.add('is-editing');
 
-      // Update UI
+  const textarea = document.createElement('textarea');
+  textarea.className = 'inline-edit-textarea';
+  textarea.value = originalContent;
+  textarea.rows = 1;
+  textarea.setAttribute('spellcheck', 'true');
+  contentEl.appendChild(textarea);
+
+  // Place Save / Cancel controls in the existing .message-meta row so total height does not jump
+  const editActions = document.createElement('div');
+  editActions.className = 'message-edit-actions';
+  editActions.innerHTML = `
+    <span class="edit-shortcut-hint">Esc · Ctrl+Enter</span>
+    <button class="btn-cancel-edit btn-secondary small" type="button">Cancel</button>
+    <button class="btn-save-edit btn-primary small" type="button">Save</button>
+  `;
+  metaEl.appendChild(editActions);
+
+  // Measure exact natural textarea height at targetWidth, then animate bubble smoothly from start -> end
+  resizeInlineEditTextarea(textarea, messagesContainer, { animate: false });
+  const endHeight = contentWrapper.getBoundingClientRect().height;
+  animateBubbleDimensions(contentWrapper, startWidth, startHeight, targetWidth, endHeight, {
+    keepFinalWidth: true,
+    durationMs: 240,
+  });
+
+  textarea.focus({ preventScroll: true });
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+
+  textarea.addEventListener('input', () => {
+    resizeInlineEditTextarea(textarea, messagesContainer, { animate: true });
+  });
+
+  const finishExitWithAnimation = (restoreContentFn) => {
+    const exitStartRect = contentWrapper.getBoundingClientRect();
+    textarea.remove();
+    editActions.remove();
+    msgEl.classList.remove('is-editing');
+
+    contentWrapper.style.transition = 'none';
+    contentWrapper.style.width = '';
+    contentWrapper.style.maxWidth = '';
+    contentWrapper.style.height = 'auto';
+    restoreContentFn();
+
+    const exitEndRect = contentWrapper.getBoundingClientRect();
+    animateBubbleDimensions(
+      contentWrapper,
+      exitStartRect.width,
+      exitStartRect.height,
+      exitEndRect.width,
+      exitEndRect.height,
+      { keepFinalWidth: false, durationMs: 220 }
+    );
+  };
+
+  const cancelEdit = () => {
+    finishExitWithAnimation(() => {
+      contentEl.appendChild(savedNodes);
+    });
+  };
+
+  const saveEdit = async () => {
+    const newContent = textarea.value.trim();
+    if (!newContent || newContent === originalContent) {
+      cancelEdit();
+      return;
+    }
+
+    if (isShowingTranslation) {
+      chatStore.updateMessage(msg.id, { translated_content: newContent });
+      msg.translated_content = newContent;
+    } else {
+      chatStore.updateMessage(msg.id, {
+        content: newContent,
+        translated_content: null,
+        original_text: null,
+      });
       msg.content = newContent;
       msg.translated_content = null;
-      const cleaned = stripJsonBlocks(newContent, false);
-      let formatted = renderMarkdown(cleaned);
-      formatted = processCharacterMentions(formatted);
-      contentEl.innerHTML = formatted;
-      updateContextIndicator();
+      msg.original_text = null;
     }
-    editor.remove();
-    contentEl.style.display = 'block';
+    await chatStore.saveCurrentSession();
+
+    const settings = settingsStore.get();
+    let msgContent = newContent;
+    if (msg.thinking) {
+      msgContent = stripLeadingThinkingTags(msgContent, settings.reasoning_tag_open, settings.reasoning_tag_close);
+    }
+    const cleaned = stripJsonBlocks(msgContent, false);
+    let formatted = renderMarkdown(cleaned);
+    formatted = processCharacterMentions(formatted);
+
+    finishExitWithAnimation(() => {
+      if (thinkingEl) {
+        contentEl.innerHTML = '';
+        contentEl.appendChild(thinkingEl);
+        contentEl.insertAdjacentHTML('beforeend', formatted);
+      } else if (msg.thinking) {
+        const thinkingHtml = createThinkingBlockHTML(
+          msg.thinking,
+          false,
+          false,
+          msg.thinking_time || 0,
+          settings.reasoning_effort,
+          settings.max_tokens
+        );
+        contentEl.innerHTML = thinkingHtml + formatted;
+      } else {
+        contentEl.innerHTML = formatted;
+      }
+    });
+
+    updateContextIndicator();
+  };
+
+  textarea.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      cancelEdit();
+    } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      saveEdit();
+    }
+  });
+
+  editActions.querySelector('.btn-cancel-edit').addEventListener('click', (e) => {
+    e.stopPropagation();
+    cancelEdit();
+  });
+
+  editActions.querySelector('.btn-save-edit').addEventListener('click', (e) => {
+    e.stopPropagation();
+    saveEdit();
   });
 }
 
 async function regenerateResponse(msg, msgEl) {
-  if (appState.isGenerating) return;
+  if (appState.isGenerating || !msg || !msgEl) return;
 
-  // Remove the message from UI and store
-  chatStore.deleteMessage(msg.id);
-  msgEl.remove();
-  await chatStore.saveCurrentSession();
+  // Initialize swipe history from the existing response if not yet created
+  if (!Array.isArray(msg.swipes) || msg.swipes.length === 0) {
+    msg.swipes = [extractSwipeSnapshot(msg)];
+    msg.swipe_index = 0;
+  } else {
+    chatStore.syncActiveSwipe(msg);
+  }
 
-  // Trigger new generation
-  // We need to call sendMessage but without adding a new user message
-  // Let's create a specialized trigger for this
-  triggerAssistantGeneration();
+  const previousSwipeIndex = Number.isInteger(msg.swipe_index) ? msg.swipe_index : msg.swipes.length - 1;
+  const newSwipeIndex = msg.swipes.length;
+
+  const emptySnapshot = {
+    content: '',
+    thinking: null,
+    thinking_time: 0,
+    translated_content: null,
+    show_original: false,
+    original_text: null,
+    finish_reason: null,
+    options: null,
+    timestamp: new Date().toISOString(),
+  };
+
+  msg.swipes.push(emptySnapshot);
+  msg.swipe_index = newSwipeIndex;
+  applySwipeSnapshotToMsg(msg, emptySnapshot);
+
+  // Clear stale notices/options on the existing message bubble
+  msgEl.querySelectorAll('.length-limit-notice').forEach(n => n.remove());
+  msgEl.querySelectorAll('.continuation-options').forEach(o => o.remove());
+  msgEl.querySelector('.btn-continue-msg')?.classList.remove('highlight');
+
+  renderMessageSwipeControls(msgEl, msg, { isStreaming: true });
+
+  triggerAssistantGeneration({
+    regenerateMsg: msg,
+    regenerateEl: msgEl,
+    previousSwipeIndex,
+  });
 }
 
-async function triggerAssistantGeneration() {
+async function triggerAssistantGeneration(regenOptions = null) {
   if (appState.isGenerating) {
     if (!appState.abortController) {
       console.warn('[Chat] Recovered from stale isGenerating state');
@@ -5217,6 +6008,9 @@ async function triggerAssistantGeneration() {
     }
   }
   if (!appState.currentCharacter || !appState.currentChat) return;
+
+  const isRegenerateSwipe = !!(regenOptions?.regenerateMsg && regenOptions?.regenerateEl);
+  const previousSwipeIndex = regenOptions?.previousSwipeIndex ?? 0;
 
   // Abort pending suggestions generation if any
   if (appState.suggestionsAbortController) {
@@ -5244,25 +6038,51 @@ async function triggerAssistantGeneration() {
 
   setChatActionState('stop');
 
-  // Build messages
+  // Build messages (exclude the message currently being regenerated so it is not sent to the prompt)
   collapseTrailingBtwElements(messagesContainer, {
     btwSelector: '.message.btw-message',
     toggleClass: 'btw-collapse-toggle',
     groupClass: 'btw-branch-group',
     userSelector: '.message.user',
   });
-  const apiMessages = await buildApiMessages(character, session);
+  const apiMessages = await buildApiMessages(
+    character,
+    session,
+    isRegenerateSwipe ? { excludeMsgId: regenOptions.regenerateMsg.id } : {}
+  );
 
-  // Add placeholder
-  const assistantMsg = chatStore.addMessage('assistant', '', null, session);
-  const msgElement = appendMessage(assistantMsg, true, character);
+  // Reuse existing message element in-place when regenerating a swipe, or add a new placeholder
+  const assistantMsg = isRegenerateSwipe
+    ? regenOptions.regenerateMsg
+    : chatStore.addMessage('assistant', '', null, session);
+  const msgElement = isRegenerateSwipe
+    ? regenOptions.regenerateEl
+    : appendMessage(assistantMsg, true, character);
   const contentEl = msgElement.querySelector('.message-text');
   const bubbleEl = msgElement.querySelector('.message-content');
+  if (contentEl) {
+    if (contentEl._revealInterval) {
+      cancelAnimationFrame(contentEl._revealInterval);
+      contentEl._revealInterval = null;
+    }
+    contentEl._revealProgress = 0;
+    contentEl._rawCharCount = 0;
+    contentEl._isFastForwarding = false;
+    contentEl._onRevealFinish = null;
+    contentEl._latestState = null;
+  }
   if (bubbleEl) {
+    bubbleEl.style.width = '';
+    bubbleEl.style.height = '';
+    bubbleEl.style.minHeight = '';
     bubbleEl.classList.add('thinking-only');
   }
+  updateRegenerateVisibility();
+  updateContinueVisibility();
 
-  let fullResponse = buildCharacterAssistantPrefill(settings, null);
+  const assistantPrefill2 = buildCharacterAssistantPrefill(settings, null);
+  let modelResponse2 = '';
+  let fullResponse = assistantPrefill2;
   let thinkingText2 = '';  // accumulated from delta.reasoning_content
   let isStreaming2 = true;
   let hasReceivedFirstChunk2 = false;
@@ -5320,14 +6140,20 @@ async function triggerAssistantGeneration() {
       appState.updateScheduled = false;
       if (!isStreaming2) return;
 
-      const isInlineThought = /<(?:think|thought|reasoning|\|?channel\|?>?thought)|\[(?:think(?:ing)?|reasoning)\]/i.test(fullResponse);
+      const isInlineThought = hasInlineThinkingTag(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
       const useGLM = settings.glm47_support && !isInlineThought;
       let displayContent, currentThinking, currentIsInThinking;
       if (thinkingText2) {
-        currentThinking = thinkingText2;
+        const merged = mergePrefillWithReasoning(
+          assistantPrefill2,
+          thinkingText2,
+          modelResponse2,
+          settings.reasoning_tag_open,
+          settings.reasoning_tag_close
+        );
+        currentThinking = merged.thinking;
         currentIsInThinking = thinkingActive2;
-        let cleanResponseForParsing = stripLeadingThinkingTags(fullResponse, settings.reasoning_tag_open);
-        displayContent = cleanResponseForParsing;
+        displayContent = merged.content;
       } else {
         const parsed = useGLM ? parseGLMThinking(fullResponse) : parseStreamThinking(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
         currentThinking = parsed.thinking;
@@ -5474,7 +6300,8 @@ async function triggerAssistantGeneration() {
       apiMessages,
       appState.abortController.signal,
       (chunk) => {
-        fullResponse += chunk;
+        modelResponse2 += chunk;
+        fullResponse = assistantPrefill2 + modelResponse2;
         hasReceivedFirstChunk2 = true;
         if (thinkingActive2) {
           thinkingActive2 = false;
@@ -5492,13 +6319,20 @@ async function triggerAssistantGeneration() {
 
         const finalizeRegenerateUI = async () => {
           try {
-            const isInlineThought = /<(?:think|thought|reasoning|\|?channel\|?>?thought)|\[(?:think(?:ing)?|reasoning)\]/i.test(fullResponse);
+            const isInlineThought = hasInlineThinkingTag(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
             const useGLM = settings.glm47_support && !isInlineThought;
             let parsedThinking2, parsedContent2;
 
             if (thinkingText2) {
-              parsedThinking2 = thinkingText2;
-              parsedContent2 = stripLeadingThinkingTags(fullResponse, settings.reasoning_tag_open);
+              const merged = mergePrefillWithReasoning(
+                assistantPrefill2,
+                thinkingText2,
+                modelResponse2,
+                settings.reasoning_tag_open,
+                settings.reasoning_tag_close
+              );
+              parsedThinking2 = merged.thinking;
+              parsedContent2 = merged.content;
             } else {
               const parsed = useGLM ? parseGLMThinking(fullResponse) : parseThinking(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
               parsedThinking2 = parsed.thinking;
@@ -5548,8 +6382,30 @@ async function triggerAssistantGeneration() {
               translatedContent = await performStreamingTranslation(contentEl, originalContent, settings.target_language);
             }
 
-            chatStore.updateLastAssistantMessage(originalContent, parsedThinking2, session, translatedContent, thinkingTime, finishReason);
+            if (isRegenerateSwipe) {
+              const nowIso = new Date().toISOString();
+              chatStore.updateMessage(assistantMsg.id, {
+                content: originalContent,
+                thinking: parsedThinking2 || null,
+                thinking_time: thinkingTime || 0,
+                translated_content: translatedContent,
+                show_original: false,
+                original_text: null,
+                finish_reason: finishReason || 'stop',
+                options: null,
+                timestamp: nowIso,
+              }, session);
+              const timeEl = msgElement.querySelector('.message-time');
+              if (timeEl) {
+                timeEl.dataset.timestamp = nowIso;
+                timeEl.setAttribute('data-custom-tooltip', formatExactTime(nowIso));
+                timeEl.textContent = formatTime(nowIso);
+              }
+            } else {
+              chatStore.updateLastAssistantMessage(originalContent, parsedThinking2, session, translatedContent, thinkingTime, finishReason);
+            }
             await chatStore.saveSession(session);
+            updateContextIndicator();
 
             if (finishReason === 'length') {
               showLengthLimitNotice(assistantMsg, msgElement);
@@ -5585,10 +6441,10 @@ async function triggerAssistantGeneration() {
                   }
 
                   try {
-                    // 4. Update indicators status (Low Priority Background)
-                    await triggerIndicatorUpdate(character, session, lastUserMsg.content, originalContent);
+                    // 4. Archive explored beats to Novelty Ledger (Low Priority Background)
+                    await recordAndShowNoveltyLedger(character, session, msgElement);
                   } catch (e) {
-                    console.warn('Failed to update indicators:', e);
+                    console.warn('Failed to update Novelty Ledger:', e);
                   }
                 }
 
@@ -5643,8 +6499,10 @@ async function triggerAssistantGeneration() {
               resetCharStatus();
             }
             updateChatHistory();
+            renderMessageSwipeControls(msgElement, assistantMsg, { isStreaming: false });
             updateRegenerateVisibility();
             updateContinueVisibility();
+            updateContextIndicator();
             smoothScrollChatToBottom(350);
           }
         };
@@ -5675,26 +6533,106 @@ async function triggerAssistantGeneration() {
 
         const isAborted = err?.name === 'AbortError' || err?.message?.includes('abort') || err?.message?.includes('Aborted');
 
-        if (isAborted && (fullResponse || thinkingText2)) {
-          finalizeRegenerateUI();
+        if (isAborted && (modelResponse2 || thinkingText2)) {
+          const isInlineThought = hasInlineThinkingTag(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
+          const useGLM = settings.glm47_support && !isInlineThought;
+          let parsedThinkingPartial = null;
+          let parsedContentPartial = fullResponse;
+          if (thinkingText2) {
+            const merged = mergePrefillWithReasoning(
+              assistantPrefill2,
+              thinkingText2,
+              modelResponse2,
+              settings.reasoning_tag_open,
+              settings.reasoning_tag_close
+            );
+            parsedThinkingPartial = merged.thinking;
+            parsedContentPartial = merged.content;
+          } else {
+            const parsed = useGLM
+              ? parseGLMThinking(fullResponse)
+              : parseThinking(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
+            parsedThinkingPartial = parsed.thinking;
+            parsedContentPartial = parsed.content;
+          }
+          if (bubbleEl) {
+            bubbleEl.classList.remove('thinking-only');
+            bubbleEl.style.width = '';
+            bubbleEl.style.height = '';
+            bubbleEl.style.minHeight = '';
+          }
+          chatStore.updateMessage(assistantMsg.id, {
+            content: parsedContentPartial,
+            thinking: parsedThinkingPartial || null,
+            thinking_time: thinkingTime || 0,
+            translated_content: null,
+            show_original: false,
+            finish_reason: 'stop',
+            timestamp: new Date().toISOString(),
+          }, session);
+          if (contentEl) {
+            contentEl.innerHTML = buildMessageDisplayHtml(assistantMsg, false);
+          }
+          chatStore.saveSession(session);
+          appState.isGenerating = false;
+          appState.abortController = null;
+          setChatActionState('send');
+          resetCharStatus();
+          renderMessageSwipeControls(msgElement, assistantMsg, { isStreaming: false });
+          updateRegenerateVisibility();
+          updateContinueVisibility();
+          updateContextIndicator();
           return;
         }
 
+        const restorePreviousSwipeOnCancel = () => {
+          if (!isRegenerateSwipe || !Array.isArray(assistantMsg.swipes)) return false;
+          assistantMsg.swipes.pop();
+          const restoreIdx = Math.max(0, Math.min(previousSwipeIndex, assistantMsg.swipes.length - 1));
+          const restoredSnap = assistantMsg.swipes[restoreIdx];
+          if (restoredSnap) {
+            assistantMsg.swipe_index = restoreIdx;
+            applySwipeSnapshotToMsg(assistantMsg, restoredSnap);
+          }
+          if (assistantMsg.swipes.length <= 1) {
+            delete assistantMsg.swipes;
+            delete assistantMsg.swipe_index;
+          }
+          if (bubbleEl) {
+            bubbleEl.classList.remove('thinking-only');
+            bubbleEl.style.width = '';
+            bubbleEl.style.height = '';
+            bubbleEl.style.minHeight = '';
+          }
+          if (contentEl) {
+            contentEl.innerHTML = buildMessageDisplayHtml(assistantMsg, false);
+          }
+          renderMessageSwipeControls(msgElement, assistantMsg, { isStreaming: false });
+          chatStore.saveSession(session);
+          return true;
+        };
+
         if (isAborted) {
-          if (assistantMsg && session.messages.includes(assistantMsg)) {
+          if (!restorePreviousSwipeOnCancel() && assistantMsg && session.messages.includes(assistantMsg)) {
             session.messages = session.messages.filter(m => m.id !== assistantMsg.id);
             chatStore.saveSession(session);
             msgElement.remove();
           }
         } else {
           console.error('Regeneration error:', err);
-          contentEl.innerHTML = `<p style="color: var(--error)">Error: ${escapeHtml(err.message)}</p>`;
+          if (restorePreviousSwipeOnCancel()) {
+            showToast(`Regeneration error: ${err.message}`, 'error');
+          } else {
+            contentEl.innerHTML = `<p style="color: var(--error)">Error: ${escapeHtml(err.message)}</p>`;
+          }
         }
 
         appState.isGenerating = false;
         appState.abortController = null;
         setChatActionState('send');
         resetCharStatus();
+        updateRegenerateVisibility();
+        updateContinueVisibility();
       },
       apiOptions,
       // onThinkingChunk (delta.reasoning_content from KoboldCpp thinking models)
@@ -5707,7 +6645,35 @@ async function triggerAssistantGeneration() {
     );
   } catch (err) {
     console.error('Regeneration try/catch error:', err);
+    if (isRegenerateSwipe && Array.isArray(assistantMsg.swipes)) {
+      assistantMsg.swipes.pop();
+      const restoreIdx = Math.max(0, Math.min(previousSwipeIndex, assistantMsg.swipes.length - 1));
+      if (assistantMsg.swipes[restoreIdx]) {
+        assistantMsg.swipe_index = restoreIdx;
+        applySwipeSnapshotToMsg(assistantMsg, assistantMsg.swipes[restoreIdx]);
+      }
+      if (assistantMsg.swipes.length <= 1) {
+        delete assistantMsg.swipes;
+        delete assistantMsg.swipe_index;
+      }
+      if (bubbleEl) {
+        bubbleEl.classList.remove('thinking-only');
+        bubbleEl.style.width = '';
+        bubbleEl.style.height = '';
+        bubbleEl.style.minHeight = '';
+      }
+      if (contentEl) {
+        contentEl.innerHTML = buildMessageDisplayHtml(assistantMsg, false);
+      }
+      renderMessageSwipeControls(msgElement, assistantMsg, { isStreaming: false });
+      chatStore.saveSession(session);
+    }
     appState.isGenerating = false;
+    appState.abortController = null;
+    setChatActionState('send');
+    resetCharStatus();
+    updateRegenerateVisibility();
+    updateContinueVisibility();
   }
 }
 
@@ -5864,9 +6830,7 @@ async function branchCharacterChat(msg) {
     ...(originalSession.active_lorebooks ? { active_lorebooks: JSON.parse(JSON.stringify(originalSession.active_lorebooks)) } : {}),
     messages: clonedMessages,
     ai_comments: clonedAiComments,
-    indicators: originalSession.indicators
-      ? JSON.parse(JSON.stringify(originalSession.indicators))
-      : { enabled: false, list: [] },
+    ledger_last_msg_id: clonedMessages.length > 0 ? clonedMessages[clonedMessages.length - 1].id : null,
     summaryChunks: clonedChunks,
     summary_chunks: JSON.parse(JSON.stringify(clonedChunks)),
     custom_title: newTitle,
@@ -6587,87 +7551,6 @@ function setupRightSidebarToggle() {
       if (headerToggleBtn) headerToggleBtn.title = 'Open Comments';
     });
   }
-}
-
-async function triggerIndicatorUpdate(character, session, lastUserMsg, lastAssistantMsg) {
-  if (!session?.indicators?.enabled || !session.indicators.list?.length) return;
-
-  // Build a focused context for the update call
-  // We use the character's core info but minimal history to keep it fast and focused
-  const userName = resolveChatUserName(session);
-
-  const context = [
-    {
-      role: 'system',
-      content: `You are a character state analyzer. Your task is to update mood indicators based on the last interaction.\nCharacter: ${character.name}\nUser: ${userName}`
-    }
-  ];
-
-  // Add last few messages for context
-  const recentMsgs = session.messages.filter(m => !m.isBtw).slice(-4);
-  for (const m of recentMsgs) {
-    context.push({ role: m.role, content: m.translated_content || m.content });
-  }
-
-  // Add the special command
-  const statusStr = session.indicators.list.map(ind => `${ind.name}: ${ind.value}%`).join('\n');
-  context.push({
-    role: 'user',
-    content: `[SYSTEM COMMAND] Analyze the character's response and update the indicators.
-Current status:
-${statusStr}
-
-Instructions:
-1. Return ONLY a JSON block.
-2. Use relative changes (e.g. +10, -5, 0).
-3. Be realistic based on the character's personality and the conversation.
-
-Example: {"indicators": {"Trust": +5, "Fear": -10}}`
-  });
-
-  try {
-    const response = await api.chatCompletion(context, { 
-      max_tokens: 1024, 
-      temperature: 0.1, 
-      priority: 'background',
-      reasoning_effort: 'none'
-    });
-    // More flexible JSON extraction (greedy to capture nested braces)
-    const jsonMatch = response.match(/\{[\s\S]*"indicators"[\s\S]*\}/);
-    if (jsonMatch) {
-      const cleanedJson = jsonMatch[0].replace(/:\s*\+([0-9]+)/g, ': $1'); // Remove '+' signs before parsing
-      try {
-        const data = JSON.parse(cleanedJson);
-        if (data.indicators) {
-          let changed = false;
-          for (const [name, change] of Object.entries(data.indicators)) {
-            const ind = session.indicators.list.find(i => i.name.toLowerCase() === name.toLowerCase());
-            if (ind) {
-              const numericChange = parseInt(change);
-              if (!isNaN(numericChange)) {
-                ind.value = Math.max(0, Math.min(100, ind.value + numericChange));
-                changed = true;
-              }
-            }
-          }
-          if (changed) {
-            renderIndicators();
-            chatStore.saveCurrentSession();
-          }
-        }
-      } catch (parseErr) {
-        console.warn('JSON parse error in indicators:', parseErr, cleanedJson);
-      }
-    }
-  } catch (e) {
-    console.warn('Indicator update failed:', e);
-  }
-}
-
-function applyIndicatorUpdates(text, session) {
-  // This is now redundant but keeping for backward compatibility if needed, 
-  // though we'll remove calls to it.
-  return text;
 }
 
 // ─── Character Mentions & JSON Cleaning Helpers ───
@@ -7605,9 +8488,9 @@ function getContextSignature(character, session, settings) {
     systemContentPure += `\n\n[MANDATORY FORMATTING RULES]\n${formattingInstructions.join("\n")}`;
   }
 
-  if (session.indicators?.enabled && session.indicators.list?.length > 0) {
-    const statusStr = session.indicators.list.map(ind => `${ind.name}: ${ind.value}%`).join('\n');
-    systemContentPure += `\n\n[CURRENT MOOD STATUS]\n${statusStr}`;
+  const ledgerContext = noveltyLedgerService.getLedgerPromptContext(character.id, session.id, character.name, userName);
+  if (ledgerContext) {
+    systemContentPure += `\n\n${ledgerContext}`;
   }
 
   const resolvedDicePrompt = getResolvedDiceSystemPrompt(settings, character, userName);
@@ -7637,6 +8520,18 @@ export async function updateContextIndicator(debounce = false, forceRecalculate 
   }
 
   if (contextIndicator) contextIndicator.classList.remove('hidden');
+
+  // Freeze context indicator & breakdown while generation or a queued LLM request is active:
+  // keep the last precise donut, tooltip, and breakdown untouched until the backend is idle.
+  if (api.isBusy()) {
+    contextRefreshPendingAfterGen = true;
+    if (contextDebounceTimer) {
+      clearTimeout(contextDebounceTimer);
+      contextDebounceTimer = null;
+    }
+    return;
+  }
+  contextRefreshPendingAfterGen = false;
 
   const settings = settingsStore.get();
   const currentSignature = getContextSignature(character, session, settings);
@@ -7684,48 +8579,6 @@ export async function updateContextIndicator(debounce = false, forceRecalculate 
     session._contextBreakdown.inputTokens = inputTokens;
     session._contextBreakdown.inputText = currentInputText;
     session._contextBreakdown.totalUsed = totalUsed;
-    return;
-  }
-
-  // Safety check: if currently generating, do not request token counting from the LLM backend
-  // to avoid overloading/crashing KoboldCpp. Update UI instantly using cache if available.
-  if (appState.isGenerating) {
-    const cached = sessionBaseTokensCache.get(session.id);
-    if (cached) {
-      const currentInputText = messageInput ? messageInput.value.trim() : '';
-      let inputTokens = 0;
-      if (currentInputText) {
-        inputTokens = Math.ceil(currentInputText.length / (/[а-яА-ЯёЁ]/.test(currentInputText) ? 2.3 : 3.3));
-      }
-
-      const totalUsed = cached.baseTokens + inputTokens;
-      const usedPercent = Math.min(100, Math.max(0, (totalUsed / cached.maxContext) * 100));
-      const freePercent = Math.max(0, 100 - usedPercent);
-      const freePercentRounded = Math.round(freePercent);
-
-      if (donutSegment) {
-        donutSegment.setAttribute('stroke-dasharray', `${usedPercent} 100`);
-      }
-      if (contextIndicator) {
-        contextIndicator.setAttribute('data-tooltip', `${freePercentRounded}% free context`);
-
-        contextIndicator.classList.remove('state-normal', 'state-warning', 'state-danger');
-        if (freePercent < 5) {
-          contextIndicator.classList.add('state-danger');
-        } else if (freePercent < 20) {
-          contextIndicator.classList.add('state-warning');
-        } else {
-          contextIndicator.classList.add('state-normal');
-        }
-      }
-
-      if (session._contextBreakdown) {
-        session._contextBreakdown.inputTokens = inputTokens;
-        session._contextBreakdown.inputText = currentInputText;
-        session._contextBreakdown.totalUsed = totalUsed;
-        session._contextBreakdown.precise = false; // Mark as approximate during active generation
-      }
-    }
     return;
   }
 
@@ -7801,7 +8654,10 @@ export async function updateContextIndicator(debounce = false, forceRecalculate 
 
   // Call the helper to do sliding window calculation and get accurate tokens
   const result = await computeContextAndTrimHistory(character, session, signal);
-  if (myCalcId !== currentIndicatorCalcId) return;
+  if (myCalcId !== currentIndicatorCalcId || api.isBusy()) {
+    if (api.isBusy()) contextRefreshPendingAfterGen = true;
+    return;
+  }
 
   // Live input tokens
   const currentInputText = messageInput ? messageInput.value.trim() : '';
@@ -7884,27 +8740,50 @@ export async function populateContextDetailsModal(session) {
   if (!session || !session._contextBreakdown) return;
 
   const breakdown = session._contextBreakdown;
+  const setText = (id, text) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+  };
+  const formatCompactTokens = (n) => {
+    const num = Math.max(0, Math.round(Number(n) || 0));
+    if (num >= 10000) return `${(num / 1000).toFixed(1)}k`;
+    return `${num}t`;
+  };
+  const chevronSvg = '<svg class="ctx-subcard-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>';
 
-  // Update accuracy badge status
+  // Update accuracy badge status (strictly monochrome — matches GenAI Context Breakdown)
   const accuracyBadge = document.getElementById('context-accuracy-badge');
   if (accuracyBadge) {
-    if (breakdown.precise) {
-      accuracyBadge.textContent = 'Precise';
-      accuracyBadge.style.background = 'rgba(16, 185, 129, 0.15)';
-      accuracyBadge.style.color = '#10b981';
-      accuracyBadge.style.border = '1px solid rgba(16, 185, 129, 0.3)';
-    } else {
-      accuracyBadge.textContent = 'Approximate';
-      accuracyBadge.style.background = 'rgba(245, 158, 11, 0.15)';
-      accuracyBadge.style.color = '#f59e0b';
-      accuracyBadge.style.border = '1px solid rgba(245, 158, 11, 0.3)';
-    }
+    accuracyBadge.textContent = breakdown.precise ? 'Precise' : 'Approximate';
   }
+
+  const maxCtxSafe = Math.max(1, breakdown.maxContext || 1);
+  const totalSystemTokens = breakdown.systemTokens + (breakdown.phiTokens || 0);
+  const summaryTokensVal = breakdown.summaryTokens || 0;
+  const historyTokensVal = breakdown.historyTokens || 0;
+  const activeUsed = breakdown.fullContextTokens || breakdown.totalUsed;
+  const freePercent = Math.max(0, 100 - (activeUsed / maxCtxSafe) * 100);
+  const freeRounded = Math.round(freePercent);
+  const usedRounded = Math.min(100, Math.round(100 - freePercent));
+
+  // Left nav compact badges
+  setText('char-ctx-nav-total', `${usedRounded}%`);
+  setText('char-ctx-nav-char', formatCompactTokens(breakdown.charTokens));
+  setText('char-ctx-nav-system', formatCompactTokens(totalSystemTokens));
+  setText('char-ctx-nav-memory', formatCompactTokens(breakdown.memoryTokens));
+  setText('char-ctx-nav-summary', formatCompactTokens(summaryTokensVal));
+  setText('char-ctx-nav-history', formatCompactTokens(breakdown.fullHistoryTokens || historyTokensVal));
+
+  // Left side summary metrics card
+  setText('char-ctx-side-used', (breakdown.totalUsed || 0).toLocaleString());
+  setText('char-ctx-side-budget', (breakdown.maxContext || 0).toLocaleString());
+  setText('char-ctx-side-reserved', (breakdown.reservedTokens || 0).toLocaleString());
+  setText('char-ctx-side-free', `${freeRounded}%`);
 
   // 1. Populate summary totals
   if (contextTotalInfo) {
     if (breakdown.fullContextTokens && breakdown.fullContextTokens > breakdown.baseTokens) {
-      const fullPct = Math.round((breakdown.fullContextTokens / breakdown.maxContext) * 100);
+      const fullPct = Math.round((breakdown.fullContextTokens / maxCtxSafe) * 100);
       contextTotalInfo.textContent = `${breakdown.baseTokens.toLocaleString()} / ${breakdown.maxContext.toLocaleString()} in window (${fullPct}% total chat history)`;
     } else {
       contextTotalInfo.textContent = `${breakdown.totalUsed.toLocaleString()} / ${breakdown.maxContext.toLocaleString()} tokens used`;
@@ -7915,280 +8794,299 @@ export async function populateContextDetailsModal(session) {
       contextTotalInfo.title = '';
     }
   }
-  const activePercent = breakdown.fullContextTokens || breakdown.totalUsed;
-  const freePercent = Math.max(0, 100 - (activePercent / breakdown.maxContext) * 100);
   if (contextFreeInfo) {
-    contextFreeInfo.textContent = `${Math.round(freePercent)}% free`;
-    contextFreeInfo.style.color = freePercent < 5 ? 'var(--error)' : (freePercent < 20 ? 'var(--warning)' : 'var(--success)');
+    contextFreeInfo.textContent = `${freeRounded}% free`;
   }
 
-  // 2. Set bar widths
-  const getPercent = (val) => `${(val / breakdown.maxContext) * 100}%`;
-  const totalSystemTokens = breakdown.systemTokens + (breakdown.phiTokens || 0);
+  // 2. Set bar widths (strictly monochrome segments)
+  const getPercent = (val) => `${Math.min(100, Math.max(0, (val / maxCtxSafe) * 100)).toFixed(2)}%`;
   if (barCharCard) barCharCard.style.width = getPercent(breakdown.charTokens);
   if (barSystemPrompt) barSystemPrompt.style.width = getPercent(totalSystemTokens);
   if (barMemoryContext) barMemoryContext.style.width = getPercent(breakdown.memoryTokens);
-  if (barAutoSummary) barAutoSummary.style.width = getPercent(breakdown.summaryTokens || 0);
-  if (barChatHistory) barChatHistory.style.width = getPercent(breakdown.historyTokens);
+  if (barAutoSummary) barAutoSummary.style.width = getPercent(summaryTokensVal);
+  if (barChatHistory) barChatHistory.style.width = getPercent(historyTokensVal);
 
   // 3. Update legend values
-  if (legendCharCard) legendCharCard.textContent = `${breakdown.charTokens}t`;
-  if (legendSystemPrompt) legendSystemPrompt.textContent = `${totalSystemTokens}t`;
-  if (legendMemoryContext) legendMemoryContext.textContent = `${breakdown.memoryTokens}t`;
-  if (legendAutoSummary) legendAutoSummary.textContent = `${breakdown.summaryTokens || 0}t`;
-  if (legendChatHistory) legendChatHistory.textContent = `${breakdown.fullHistoryTokens || breakdown.historyTokens}t`;
+  if (legendCharCard) legendCharCard.textContent = `${breakdown.charTokens.toLocaleString()}t`;
+  if (legendSystemPrompt) legendSystemPrompt.textContent = `${totalSystemTokens.toLocaleString()}t`;
+  if (legendMemoryContext) legendMemoryContext.textContent = `${breakdown.memoryTokens.toLocaleString()}t`;
+  if (legendAutoSummary) legendAutoSummary.textContent = `${summaryTokensVal.toLocaleString()}t`;
+  if (legendChatHistory) legendChatHistory.textContent = `${(breakdown.fullHistoryTokens || historyTokensVal).toLocaleString()}t`;
 
   // 4. Update accordion badges
-  if (badgeDetailsChar) badgeDetailsChar.textContent = `${breakdown.charTokens} tokens`;
+  if (badgeDetailsChar) badgeDetailsChar.textContent = `${breakdown.charTokens.toLocaleString()} tokens`;
   if (badgeDetailsSystem) {
     if (breakdown.phiTokens > 0) {
-      badgeDetailsSystem.textContent = `${totalSystemTokens} tokens (${breakdown.systemTokens} prompt + ${breakdown.phiTokens} post-history)`;
+      badgeDetailsSystem.textContent = `${totalSystemTokens.toLocaleString()} tokens (${breakdown.systemTokens.toLocaleString()} prompt + ${breakdown.phiTokens.toLocaleString()} post-history)`;
     } else {
-      badgeDetailsSystem.textContent = `${breakdown.systemTokens} tokens`;
+      badgeDetailsSystem.textContent = `${breakdown.systemTokens.toLocaleString()} tokens`;
     }
   }
-  if (badgeDetailsMemory) badgeDetailsMemory.textContent = `${breakdown.memoryTokens} tokens`;
-  if (badgeDetailsSummary) badgeDetailsSummary.textContent = `${breakdown.summaryTokens || 0} tokens`;
+  if (badgeDetailsMemory) badgeDetailsMemory.textContent = `${breakdown.memoryTokens.toLocaleString()} tokens`;
+  if (badgeDetailsSummary) badgeDetailsSummary.textContent = `${summaryTokensVal.toLocaleString()} tokens`;
   if (badgeDetailsHistory) {
-    if (breakdown.fullHistoryTokens && breakdown.fullHistoryTokens > breakdown.historyTokens) {
-      badgeDetailsHistory.textContent = `${breakdown.fullHistoryTokens} tokens total (${breakdown.historyTokens} in window)`;
+    if (breakdown.fullHistoryTokens && breakdown.fullHistoryTokens > historyTokensVal) {
+      badgeDetailsHistory.textContent = `${breakdown.fullHistoryTokens.toLocaleString()} tokens total (${historyTokensVal.toLocaleString()} in window)`;
     } else {
-      badgeDetailsHistory.textContent = `${breakdown.historyTokens} tokens`;
+      badgeDetailsHistory.textContent = `${historyTokensVal.toLocaleString()} tokens`;
     }
   }
 
-  // Update Auto Summary Settings & Indicator
+  // Update Auto Summary Settings & Indicator (both Overview accordion & Auto Summary tab)
   const settings = settingsStore.get();
-  if (chkSummaryThinking) {
-    chkSummaryThinking.checked = settings.summary_thinking_enabled ?? false;
-  }
-  if (selectSummaryLength) {
-    selectSummaryLength.value = settings.summary_length || 'default';
-  }
-  if (selectSummaryMode) {
-    selectSummaryMode.value = settings.summary_injection_mode || 'system';
-  }
+  const thinkingEnabled = settings.summary_thinking_enabled ?? false;
+  const summaryLen = settings.summary_length || 'default';
+  const summaryMode = settings.summary_injection_mode || 'system';
 
-  if (btnAutoSummarizeAll) {
-    const maxCtx = breakdown.maxContext || settings.context_window || 8192;
-    const fullTokens = breakdown.fullContextTokens || breakdown.baseTokens || 0;
-    const unsummarizedMsgs = breakdown.unsummarizedMessages || [];
-    const needs = calculateSummaryNeeds(session, maxCtx, fullTokens, unsummarizedMsgs);
+  const chkSummaryThinkingTab = document.getElementById('chk-summary-thinking-tab');
+  const selectSummaryLengthTab = document.getElementById('select-summary-length-tab');
+  const selectSummaryModeTab = document.getElementById('select-summary-mode-tab');
+  if (chkSummaryThinking) chkSummaryThinking.checked = thinkingEnabled;
+  if (chkSummaryThinkingTab) chkSummaryThinkingTab.checked = thinkingEnabled;
+  if (selectSummaryLength) selectSummaryLength.value = summaryLen;
+  if (selectSummaryLengthTab) selectSummaryLengthTab.value = summaryLen;
+  if (selectSummaryMode) selectSummaryMode.value = summaryMode;
+  if (selectSummaryModeTab) selectSummaryModeTab.value = summaryMode;
 
-    btnAutoSummarizeAll.textContent = `${needs.doneCount}/${needs.totalNeeded}`;
-    if (needs.needsMore) {
-      const usedPct = Math.round((fullTokens / maxCtx) * 100);
-      btnAutoSummarizeAll.title = `Full chat context usage is ${usedPct}% (exceeds 70% threshold). ${needs.totalNeeded - needs.doneCount} summary chunk(s) needed to bring history below 70%. Click to auto-generate.`;
-      btnAutoSummarizeAll.style.borderColor = 'rgba(56, 189, 248, 0.5)';
-      btnAutoSummarizeAll.style.color = '#38bdf8';
-      btnAutoSummarizeAll.style.background = 'rgba(56, 189, 248, 0.15)';
-    } else {
-      const usedPct = Math.round((fullTokens / maxCtx) * 100);
-      btnAutoSummarizeAll.title = `Full chat context usage is ${usedPct}% (below 70% threshold). No additional summaries needed (${needs.doneCount}/${needs.totalNeeded}).`;
-      btnAutoSummarizeAll.style.borderColor = 'var(--border-light)';
-      btnAutoSummarizeAll.style.color = 'var(--text-secondary)';
-      btnAutoSummarizeAll.style.background = 'var(--bg-tertiary)';
-    }
-  }
+  const btnAutoSummarizeAllTab = document.getElementById('btn-auto-summarize-all-tab');
+  const btnRevertAutoSummaryTab = document.getElementById('btn-revert-auto-summary-tab');
+  const btnRevertAutoSummaryFooter = document.getElementById('btn-revert-auto-summary-footer');
 
-  // Update Revert button visibility
-  if (btnRevertAutoSummary) {
-    const hasChunks = session.summaryChunks && session.summaryChunks.length > 0;
-    btnRevertAutoSummary.style.display = hasChunks ? 'inline-block' : 'none';
-  }
+  const maxCtx = breakdown.maxContext || settings.context_window || 8192;
+  const fullTokens = breakdown.fullContextTokens || breakdown.baseTokens || 0;
+  const unsummarizedMsgs = breakdown.unsummarizedMessages || [];
+  const needs = calculateSummaryNeeds(session, maxCtx, fullTokens, unsummarizedMsgs);
+  const usedPct = Math.round((fullTokens / Math.max(1, maxCtx)) * 100);
+  const autoSumTitle = needs.needsMore
+    ? `Full chat context usage is ${usedPct}% (exceeds 70% threshold). ${needs.totalNeeded - needs.doneCount} summary chunk(s) needed to bring history below 70%. Click to auto-generate.`
+    : `Full chat context usage is ${usedPct}% (below 70% threshold). No additional summaries needed (${needs.doneCount}/${needs.totalNeeded}).`;
 
-  // 5. Update content texts
-  if (contentDetailsChar) contentDetailsChar.textContent = breakdown.charText || '(No character description fields configured)';
+  [btnAutoSummarizeAll, btnAutoSummarizeAllTab].forEach(btn => {
+    if (!btn) return;
+    btn.textContent = `${needs.doneCount}/${needs.totalNeeded}`;
+    btn.title = autoSumTitle;
+    btn.classList.toggle('needs-summary', Boolean(needs.needsMore));
+  });
+
+  // Update Revert buttons visibility
+  const hasChunks = session.summaryChunks && session.summaryChunks.length > 0;
+  if (btnRevertAutoSummary) btnRevertAutoSummary.style.display = hasChunks ? 'inline-flex' : 'none';
+  if (btnRevertAutoSummaryTab) btnRevertAutoSummaryTab.style.display = hasChunks ? 'inline-flex' : 'none';
+  if (btnRevertAutoSummaryFooter) btnRevertAutoSummaryFooter.disabled = !hasChunks;
+
+  // 5. Update content texts (both Overview accordion & dedicated tabs)
+  const charDisplayText = breakdown.charText || '(No character description fields configured)';
+  if (contentDetailsChar) contentDetailsChar.textContent = charDisplayText;
   let systemDisplayText = breakdown.systemText || '(No system prompt or rules configured)';
   if (breakdown.phiText) {
     systemDisplayText += `\n\n--- Post-History Instructions (${breakdown.phiTokens || 0} tokens) ---\n${breakdown.phiText}`;
   }
   if (contentDetailsSystem) contentDetailsSystem.textContent = systemDisplayText;
-  if (contentDetailsMemory) contentDetailsMemory.textContent = breakdown.memoryText || '(No memory context active)';
+  const memDisplayText = breakdown.memoryText || '(No memory context active)';
+  if (contentDetailsMemory) contentDetailsMemory.textContent = memDisplayText;
 
-  // 6. Render summary chunks list
-  const chunksList = document.getElementById('summary-chunks-list');
-  if (chunksList) {
-    chunksList.innerHTML = '';
+  // Dedicated tab badges & bodies
+  setText('char-tab-badge-char', `${breakdown.charTokens.toLocaleString()} tokens`);
+  setText('char-tab-sub-char', `${breakdown.charTokens.toLocaleString()} tokens`);
+  setText('char-full-char', charDisplayText);
+
+  setText('char-tab-badge-system', `${totalSystemTokens.toLocaleString()} tokens`);
+  setText('char-tab-sub-system', `${breakdown.systemTokens.toLocaleString()} tokens`);
+  setText('char-full-system', breakdown.systemText || '(No system prompt or rules configured)');
+  setText('char-tab-sub-phi', `${(breakdown.phiTokens || 0).toLocaleString()} tokens`);
+  setText('char-full-phi', breakdown.phiText || '(No post-history instructions configured)');
+  const phiCard = document.getElementById('char-tab-phi-card');
+  if (phiCard) phiCard.style.display = breakdown.phiText ? 'flex' : 'none';
+
+  setText('char-tab-badge-memory', `${breakdown.memoryTokens.toLocaleString()} tokens`);
+  setText('char-tab-sub-memory', `${breakdown.memoryTokens.toLocaleString()} tokens`);
+  setText('char-full-memory', memDisplayText);
+
+  setText('char-tab-badge-summary', `${summaryTokensVal.toLocaleString()} tokens`);
+  setText('char-tab-badge-history', badgeDetailsHistory ? badgeDetailsHistory.textContent : `${historyTokensVal.toLocaleString()} tokens`);
+
+  // 6. Render summary chunks list (shared helper for Overview accordion & Auto Summary tab)
+  const renderSummaryChunksInto = (container) => {
+    if (!container) return;
+    container.innerHTML = '';
     const chunks = breakdown.summaryChunks || [];
     if (chunks.length === 0) {
-      chunksList.innerHTML = '<div style="padding:12px; color:var(--text-tertiary); font-size:var(--text-xs); text-align:center;">No summary chunks yet. Click [+] to create one.</div>';
-    } else {
-      chunks.forEach((chunk, idx) => {
-        const card = document.createElement('div');
-        card.style.cssText = 'border:1px solid var(--border-light); border-radius:6px; overflow:hidden; background:rgba(255,255,255,0.03);';
-
-        const header = document.createElement('div');
-        header.style.cssText = 'display:flex; align-items:center; justify-content:space-between; padding:8px 10px; cursor:pointer; user-select:none;';
-
-        const titleEl = document.createElement('span');
-        titleEl.style.cssText = 'font-size:12px; color:var(--text-secondary); font-weight:500;';
-        titleEl.textContent = `Chunk #${idx + 1}`;
-
-        const rightEl = document.createElement('div');
-        rightEl.style.cssText = 'display:flex; align-items:center; gap:8px;';
-
-        const deleteBtn = document.createElement('button');
-        deleteBtn.textContent = '✕';
-        deleteBtn.title = 'Delete this chunk';
-        deleteBtn.style.cssText = 'background:transparent; border:none; color:var(--text-tertiary); cursor:pointer; font-size:11px; padding:2px 4px; border-radius:3px;';
-        deleteBtn.addEventListener('click', async (e) => {
-          e.stopPropagation();
-          const currentSession = appState.currentChat;
-          if (!currentSession) return;
-          currentSession.summaryChunks = (currentSession.summaryChunks || []).filter(c => c.id !== chunk.id);
-          await chatStore.saveSession(currentSession);
-          showToast('Summary chunk deleted.', 'info');
-          await updateContextIndicator(false, true);
-          populateContextDetailsModal(currentSession);
-        });
-
-        const expandIcon = document.createElement('span');
-        expandIcon.style.cssText = 'font-size:10px; color:var(--text-tertiary); transition:transform 0.2s;';
-        expandIcon.textContent = '▶';
-
-        rightEl.appendChild(deleteBtn);
-        rightEl.appendChild(expandIcon);
-        header.appendChild(titleEl);
-        header.appendChild(rightEl);
-
-        const body = document.createElement('div');
-        body.style.cssText = 'padding:10px; border-top:1px solid var(--border-light); font-size:12px; color:var(--text-secondary); line-height:1.5; white-space:pre-wrap; font-family:var(--font-sans); display:none;';
-        body.textContent = chunk.text;
-
-        header.addEventListener('click', () => {
-          const isOpen = body.style.display !== 'none';
-          body.style.display = isOpen ? 'none' : 'block';
-          expandIcon.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(90deg)';
-        });
-
-        card.appendChild(header);
-        card.appendChild(body);
-        chunksList.appendChild(card);
-      });
+      container.innerHTML = '<div class="genai-ctx-empty">No summary chunks yet. Click + to create one.</div>';
+      return;
     }
-  }
+    chunks.forEach((chunk, idx) => {
+      const card = document.createElement('div');
+      card.className = 'ctx-subcard';
 
-  // 6. Populate history messages list
-  if (contentDetailsHistory) {
-    contentDetailsHistory.innerHTML = '';
+      const header = document.createElement('div');
+      header.className = 'ctx-subcard-header';
+
+      const titleEl = document.createElement('span');
+      titleEl.className = 'ctx-subcard-title';
+      titleEl.innerHTML = `${chevronSvg}<span>Chunk #${idx + 1}</span>`;
+
+      const rightEl = document.createElement('div');
+      rightEl.className = 'ctx-subcard-right';
+
+      const deleteBtn = document.createElement('button');
+      deleteBtn.type = 'button';
+      deleteBtn.className = 'genai-ctx-icon-btn';
+      deleteBtn.title = 'Delete this chunk';
+      deleteBtn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 12px; height: 12px;"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
+      deleteBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const currentSession = appState.currentChat;
+        if (!currentSession) return;
+        currentSession.summaryChunks = (currentSession.summaryChunks || []).filter(c => c.id !== chunk.id);
+        await chatStore.saveSession(currentSession);
+        showToast('Summary chunk deleted.', 'info');
+        await updateContextIndicator(false, true);
+        populateContextDetailsModal(currentSession);
+      });
+
+      rightEl.appendChild(deleteBtn);
+      header.appendChild(titleEl);
+      header.appendChild(rightEl);
+
+      const body = document.createElement('div');
+      body.className = 'ctx-subcard-body';
+      body.textContent = chunk.text;
+
+      header.addEventListener('click', () => {
+        card.classList.toggle('is-open');
+      });
+
+      card.appendChild(header);
+      card.appendChild(body);
+      container.appendChild(card);
+    });
+  };
+  renderSummaryChunksInto(document.getElementById('summary-chunks-list'));
+  renderSummaryChunksInto(document.getElementById('ctx-tab-summary-chunks-list'));
+
+  // 7. Populate history messages list (shared helper for Overview accordion & Chat History tab)
+  const renderHistoryInto = (container) => {
+    if (!container) return;
+    container.innerHTML = '';
     if (!breakdown.historyItems || breakdown.historyItems.length === 0) {
-      contentDetailsHistory.innerHTML = '<div style="padding:12px; color:var(--text-tertiary); font-size:var(--text-xs); text-align:center;">No chat messages yet</div>';
-    } else {
-      let shownSummaryNotice = false;
-      const hasSummaryChunks = breakdown.summaryChunks && breakdown.summaryChunks.length > 0;
-
-      breakdown.historyItems.forEach((item, index) => {
-        // If there are summary chunks, show a divider between pinned messages and the remaining history
-        if (hasSummaryChunks && !item.isPinned && !shownSummaryNotice) {
-          shownSummaryNotice = true;
-          const noticeEl = document.createElement('div');
-          noticeEl.style.cssText = 'padding: 6px 12px; margin: 2px 0 6px 0; border-radius: var(--radius-sm); background: rgba(56, 189, 248, 0.08); border: 1px dashed rgba(56, 189, 248, 0.3); font-size: 11px; color: #38bdf8; text-align: center;';
-          noticeEl.textContent = `⚡ Earlier messages are summarized in Auto Summary (${breakdown.summaryChunks.length} chunk${breakdown.summaryChunks.length === 1 ? '' : 's'})`;
-          contentDetailsHistory.appendChild(noticeEl);
-        }
-
-        const itemEl = document.createElement('div');
-        itemEl.className = `context-history-item role-${item.role}${item.inWindow ? '' : ' is-excluded'}`;
-        let displayVal = item.text;
-
-        const msgNumber = item.index ?? (index + 1);
-        const tokensHtml = item.inWindow
-          ? `<span class="context-history-item-tokens">${item.tokens} tokens</span>`
-          : `<span class="context-history-item-tokens"><span class="context-history-excluded-label">(excluded from context)</span><span class="context-history-excluded-tokens">${item.tokens} tokens</span></span>`;
-
-        itemEl.innerHTML = `
-          <div class="context-history-item-header">
-            <span>#${msgNumber} · ${item.role}</span>
-            ${tokensHtml}
-          </div>
-          <div class="context-history-item-body">${escapeHtml(displayVal)}</div>
-        `;
-        contentDetailsHistory.appendChild(itemEl);
-      });
+      container.innerHTML = '<div class="genai-ctx-empty">No chat messages yet.</div>';
+      return;
     }
-  }
+    let shownSummaryNotice = false;
+    const hasSummaryChunks = breakdown.summaryChunks && breakdown.summaryChunks.length > 0;
 
-  // 7. Populate Lorebooks list (Max potential budget)
+    breakdown.historyItems.forEach((item, index) => {
+      if (hasSummaryChunks && !item.isPinned && !shownSummaryNotice) {
+        shownSummaryNotice = true;
+        const noticeEl = document.createElement('div');
+        noticeEl.className = 'ctx-summary-notice';
+        noticeEl.textContent = `Earlier messages are summarized in Auto Summary (${breakdown.summaryChunks.length} chunk${breakdown.summaryChunks.length === 1 ? '' : 's'})`;
+        container.appendChild(noticeEl);
+      }
+
+      const itemEl = document.createElement('div');
+      itemEl.className = `genai-ctx-history-item role-${item.role}${item.inWindow ? '' : ' is-excluded'}`;
+
+      const msgNumber = item.index ?? (index + 1);
+      const tokensHtml = item.inWindow
+        ? `<span class="context-history-item-tokens">${item.tokens.toLocaleString()} tokens</span>`
+        : `<span class="context-history-item-tokens"><span class="context-history-excluded-label">(excluded from context)</span><span class="context-history-excluded-tokens">${item.tokens.toLocaleString()} tokens</span></span>`;
+
+      itemEl.innerHTML = `
+        <div class="genai-ctx-history-head">
+          <span>#${msgNumber} · ${escapeHtml(String(item.role || '').toUpperCase())}</span>
+          ${tokensHtml}
+        </div>
+        <div class="genai-ctx-history-body">${escapeHtml(item.text)}</div>
+      `;
+      container.appendChild(itemEl);
+    });
+  };
+  renderHistoryInto(contentDetailsHistory);
+  renderHistoryInto(document.getElementById('ctx-tab-history-list'));
+
+  // 8. Populate Lorebooks list (Max potential budget — both Overview accordion & Lorebooks tab)
   const contentDetailsLorebooks = document.getElementById('content-details-lorebooks');
+  const tabLorebooksList = document.getElementById('ctx-tab-lorebooks-list');
   const badgeDetailsLorebooks = document.getElementById('badge-details-lorebooks');
-  
-  if (contentDetailsLorebooks && badgeDetailsLorebooks) {
+
+  if (contentDetailsLorebooks || tabLorebooksList || badgeDetailsLorebooks) {
     const activeSessionId = session.id || 'default';
     let activeState = {};
     try {
       const savedState = await idbGet(`llmchat_active_lorebooks_${activeSessionId}`);
       if (savedState) activeState = JSON.parse(savedState);
     } catch (e) {
-      console.warn("Failed to get active lorebooks for context modal", e);
+      console.warn('Failed to get active lorebooks for context modal', e);
     }
-    
+
     const allBooks = typeof lorebookStore !== 'undefined' ? lorebookStore.getAll() : [];
     const activeBooks = allBooks.filter(b => activeState[b.id]);
-    
-    contentDetailsLorebooks.innerHTML = '';
-    
-    if (activeBooks.length === 0) {
-      contentDetailsLorebooks.innerHTML = '<div style="padding:12px; color:var(--text-tertiary); font-size:var(--text-xs); text-align:center;">No active Lorebooks</div>';
-      badgeDetailsLorebooks.textContent = '0 max tokens';
-    } else {
-      let totalMaxTokens = 0;
-      
-      activeBooks.forEach((book, index) => {
-        let bookMaxTokens = 0;
-        if (book.entries) {
-          book.entries.forEach(entry => {
-            if (!entry.enabled) return;
-            const text = entry.content || '';
-            const estimatedTokens = Math.ceil(text.length / (/[а-яА-ЯёЁ]/.test(text) ? 2.3 : 3.3));
-            bookMaxTokens += estimatedTokens;
-          });
-        }
-        totalMaxTokens += bookMaxTokens;
-        
+
+    let totalMaxTokens = 0;
+    const bookMeta = activeBooks.map(book => {
+      let bookMaxTokens = 0;
+      if (book.entries) {
+        book.entries.forEach(entry => {
+          if (!entry.enabled) return;
+          const text = entry.content || '';
+          bookMaxTokens += Math.ceil(text.length / (/[а-яА-ЯёЁ]/.test(text) ? 2.3 : 3.3));
+        });
+      }
+      totalMaxTokens += bookMaxTokens;
+      return { book, bookMaxTokens };
+    });
+
+    const renderLorebooksInto = (container) => {
+      if (!container) return;
+      container.innerHTML = '';
+      if (bookMeta.length === 0) {
+        container.innerHTML = '<div class="genai-ctx-empty">No active Lorebooks.</div>';
+        return;
+      }
+      bookMeta.forEach(({ book, bookMaxTokens }) => {
         const card = document.createElement('div');
-        card.style.cssText = 'border:1px solid var(--border-light); border-radius:6px; overflow:hidden; background:rgba(255,255,255,0.03);';
+        card.className = 'ctx-subcard';
 
         const header = document.createElement('div');
-        header.style.cssText = 'display:flex; align-items:center; justify-content:space-between; padding:8px 10px; cursor:pointer; user-select:none;';
+        header.className = 'ctx-subcard-header';
 
         const titleEl = document.createElement('span');
-        titleEl.style.cssText = 'font-size:12px; color:var(--text-secondary); font-weight:500;';
-        titleEl.textContent = book.name;
+        titleEl.className = 'ctx-subcard-title';
+        titleEl.innerHTML = `${chevronSvg}<span>${escapeHtml(book.name)}</span>`;
 
         const rightEl = document.createElement('div');
-        rightEl.style.cssText = 'display:flex; align-items:center; gap:8px;';
+        rightEl.className = 'ctx-subcard-right';
 
         const badgeEl = document.createElement('span');
-        badgeEl.style.cssText = 'font-size:11px; color:var(--text-tertiary); background:rgba(255,255,255,0.1); padding:2px 6px; border-radius:4px;';
-        badgeEl.textContent = `~${bookMaxTokens} max tokens`;
-
-        const expandIcon = document.createElement('span');
-        expandIcon.style.cssText = 'font-size:10px; color:var(--text-tertiary); transition:transform 0.2s;';
-        expandIcon.textContent = '▶';
+        badgeEl.className = 'genai-ctx-token-pill';
+        badgeEl.textContent = `~${bookMaxTokens.toLocaleString()} max tokens`;
 
         rightEl.appendChild(badgeEl);
-        rightEl.appendChild(expandIcon);
         header.appendChild(titleEl);
         header.appendChild(rightEl);
 
         const body = document.createElement('div');
-        body.style.cssText = 'padding:10px; border-top:1px solid var(--border-light); font-size:12px; color:var(--text-secondary); line-height:1.5; white-space:pre-wrap; font-family:var(--font-sans); display:none;';
+        body.className = 'ctx-subcard-body';
         body.textContent = `${book.entries?.length || 0} entries loaded.`;
 
         header.addEventListener('click', () => {
-          const isOpen = body.style.display !== 'none';
-          body.style.display = isOpen ? 'none' : 'block';
-          expandIcon.style.transform = isOpen ? 'rotate(0deg)' : 'rotate(90deg)';
+          card.classList.toggle('is-open');
         });
 
         card.appendChild(header);
         card.appendChild(body);
-        contentDetailsLorebooks.appendChild(card);
+        container.appendChild(card);
       });
-      
-      badgeDetailsLorebooks.textContent = `~${totalMaxTokens} max tokens`;
-    }
+    };
+
+    renderLorebooksInto(contentDetailsLorebooks);
+    renderLorebooksInto(tabLorebooksList);
+
+    const loreLabel = activeBooks.length === 0 ? '0 max tokens' : `~${totalMaxTokens.toLocaleString()} max tokens`;
+    if (badgeDetailsLorebooks) badgeDetailsLorebooks.textContent = loreLabel;
+    setText('char-tab-badge-lorebooks', loreLabel);
+    setText('char-ctx-nav-lorebooks', formatCompactTokens(totalMaxTokens));
   }
 }
 

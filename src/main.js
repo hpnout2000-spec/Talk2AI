@@ -13,6 +13,7 @@ import { initCharacterPanel } from './components/character-panel.js';
 import { initSettingsPanel } from './components/settings-panel.js';
 import { initStorageSettings } from './components/storage-panel.js';
 import { initMemoryViewer } from './components/memory-viewer.js';
+import { initNoveltyLedgerViewer } from './components/novelty-ledger-viewer.js';
 import { initAdvancedSettings } from './components/advanced-settings.js';
 import { cowriterStore } from './services/cowriter-store.js';
 import { initBookPanel } from './components/cowriter-panel.js';
@@ -686,6 +687,7 @@ async function init() {
   initSettingsPanel();
   initStorageSettings();
   initMemoryViewer();
+  initNoveltyLedgerViewer();
   initAdvancedSettings();
   initBookPanel();
   initBookView();
@@ -1000,40 +1002,83 @@ document.addEventListener('contextmenu', (e) => {
 
 document.addEventListener('DOMContentLoaded', init);
 
-// Global custom tooltip logic
+// Global custom tooltip logic (supports optional idle delay via data-tooltip-delay="ms")
 const globalTooltip = document.getElementById('global-custom-tooltip');
 if (globalTooltip) {
   let tooltipRafId = null;
+  let tooltipDelayTimer = null;
+
+  const hideGlobalTooltip = () => {
+    if (tooltipRafId) {
+      cancelAnimationFrame(tooltipRafId);
+      tooltipRafId = null;
+    }
+    if (tooltipDelayTimer) {
+      clearTimeout(tooltipDelayTimer);
+      tooltipDelayTimer = null;
+    }
+    globalTooltip.classList.add('hidden');
+  };
+
+  const positionAndShowTooltip = (text, clientX, clientY) => {
+    if (tooltipRafId) cancelAnimationFrame(tooltipRafId);
+    tooltipRafId = requestAnimationFrame(() => {
+      tooltipRafId = null;
+      globalTooltip.textContent = text;
+      globalTooltip.classList.remove('hidden');
+
+      const tooltipRect = globalTooltip.getBoundingClientRect();
+      let left = clientX + 12;
+      let top = clientY + 12;
+
+      if (left + tooltipRect.width > window.innerWidth - 10) {
+        left = window.innerWidth - tooltipRect.width - 10;
+      }
+      if (top + tooltipRect.height > window.innerHeight - 10) {
+        top = clientY - tooltipRect.height - 10;
+      }
+
+      globalTooltip.style.left = left + 'px';
+      globalTooltip.style.top = top + 'px';
+    });
+  };
+
   document.addEventListener('mousemove', (e) => {
     const target = e.target.closest('[data-custom-tooltip]');
     if (target) {
       const text = target.getAttribute('data-custom-tooltip');
       if (text) {
+        const delayMs = parseInt(target.getAttribute('data-tooltip-delay') || '0', 10) || 0;
         const clientX = e.clientX;
         const clientY = e.clientY;
-        if (tooltipRafId) cancelAnimationFrame(tooltipRafId);
-        tooltipRafId = requestAnimationFrame(() => {
-          globalTooltip.textContent = text;
-          globalTooltip.classList.remove('hidden');
 
-          const tooltipRect = globalTooltip.getBoundingClientRect();
-          let left = clientX + 12;
-          let top = clientY + 12;
+        if (delayMs > 0) {
+          // Delayed idle tooltip: hide on any movement and wait for full idle duration
+          hideGlobalTooltip();
+          tooltipDelayTimer = setTimeout(() => {
+            tooltipDelayTimer = null;
+            if (!target.isConnected || !target.matches(':hover')) return;
+            const liveText = target.getAttribute('data-custom-tooltip');
+            if (liveText) {
+              positionAndShowTooltip(liveText, clientX, clientY);
+            }
+          }, delayMs);
+          return;
+        }
 
-          if (left + tooltipRect.width > window.innerWidth - 10) {
-            left = window.innerWidth - tooltipRect.width - 10;
-          }
-          if (top + tooltipRect.height > window.innerHeight - 10) {
-            top = clientY - tooltipRect.height - 10;
-          }
-
-          globalTooltip.style.left = left + 'px';
-          globalTooltip.style.top = top + 'px';
-        });
+        if (tooltipDelayTimer) {
+          clearTimeout(tooltipDelayTimer);
+          tooltipDelayTimer = null;
+        }
+        positionAndShowTooltip(text, clientX, clientY);
         return;
       }
     }
-    if (tooltipRafId) cancelAnimationFrame(tooltipRafId);
-    globalTooltip.classList.add('hidden');
+    hideGlobalTooltip();
   });
+
+  document.addEventListener('pointerdown', hideGlobalTooltip, true);
+  document.addEventListener('keydown', hideGlobalTooltip, true);
+  document.addEventListener('wheel', hideGlobalTooltip, { passive: true, capture: true });
+  window.addEventListener('blur', hideGlobalTooltip);
 }

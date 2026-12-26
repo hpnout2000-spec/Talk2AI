@@ -545,6 +545,48 @@ class GenAIToolRegistry {
   }
 
   /**
+   * Compact system-prompt behavioral policy used when OpenAI Native Tool Calling
+   * is active (OpenCode pattern: schemas are sent via API `tools`, so we avoid
+   * duplicating raw JSON syntax docs and save hundreds of context tokens).
+   */
+  buildNativePromptPolicy(ctx = {}) {
+    const enabled = this.getEnabledTools(ctx).filter(t => t.name !== 'control');
+    const { settings = {} } = ctx;
+    const lines = [
+      '## Native Tool Calling Policy',
+      'You have access to native function tools declared via the API tool schema.',
+      '- Call tools ONLY through the native tool-calling mechanism (NEVER print raw JSON tool blocks or markdown ```json tool objects in your reply text).',
+      '- You may invoke multiple independent read/search tools in parallel in a single turn when helpful.',
+      '- After receiving tool results, synthesize a natural answer for the user without repeating raw JSON.',
+      '- **SILENT / ZERO PREAMBLE (`memory` with `recall` / `save_context`)**: Call directly with no introductory text.',
+      '- **BRIEF STATUS (optional 1–5 words)**: For search, read, edit, web, image, lorebook, group, game, or app tools, you may optionally include a brief 1–5 word status note in the user\'s language before calling the tool.',
+    ];
+    if (settings.genai_faster_actions) {
+      lines.push('- **FASTER ACTIONS ACTIVE**: For `image.generate`, `memory.add_fact`, `character.create`, `character.edit`, include your complete final response to the user alongside the tool call (there will be no follow-up turn).');
+    }
+    if (enabled.length > 0) {
+      lines.push(`- Enabled tool groups: ${enabled.map(t => `\`${t.name}\``).join(', ')}.`);
+    }
+    return lines.join('\n');
+  }
+
+  /**
+   * Sanitize a tool function name returned by native tool_calls
+   * (handles OpenCode-documented local-model prefixes like `functions.character`,
+   * `tool.web`, `assistant.chat`, or dotted `character.search`).
+   */
+  sanitizeNativeToolName(rawName) {
+    if (!rawName || typeof rawName !== 'string') return { tool: '', action: '' };
+    let cleaned = rawName.trim();
+    cleaned = cleaned.replace(/^(?:functions|function|tools|tool|assistant|default_api|call)[.:/]+/i, '');
+    if (cleaned.includes('.')) {
+      const [t, ...rest] = cleaned.split('.');
+      return { tool: t.trim(), action: rest.join('.').trim() };
+    }
+    return { tool: cleaned, action: '' };
+  }
+
+  /**
    * Build OpenAI-compatible `tools` JSON Schema array for Native Tool Calling
    * (KoboldCpp/llama.cpp --jinja, OpenRouter, OpenAI, Ollama, Claude, etc.).
    */
@@ -562,11 +604,19 @@ class GenAIToolRegistry {
       });
       if (activeActionEntries.length === 0) continue;
 
+      const actionDescriptions = activeActionEntries.map(([k, m]) => {
+        const reqParams = Object.entries(m.params || {})
+          .filter(([, p]) => p.required)
+          .map(([pName]) => pName);
+        const reqNote = reqParams.length > 0 ? ` (requires: ${reqParams.join(', ')})` : '';
+        return `${k}: ${m.summary}${reqNote}`;
+      }).join(' | ');
+
       const properties = {
         action: {
           type: 'string',
           enum: activeActionEntries.map(([k]) => k),
-          description: activeActionEntries.map(([k, m]) => `${k}: ${m.summary}`).join(' | ')
+          description: actionDescriptions
         }
       };
 
@@ -574,12 +624,21 @@ class GenAIToolRegistry {
         for (const [pName, pSpec] of Object.entries(meta.params || {})) {
           if (pName === 'action') continue;
           if (!properties[pName]) {
+            const resolvedType = pSpec.jsonType || (
+              pSpec.type === 'number' ? 'number'
+                : pSpec.type === 'boolean' ? 'boolean'
+                  : pSpec.type === 'array' ? 'array'
+                    : pSpec.type === 'object' ? 'object'
+                      : 'string'
+            );
             const prop = {
-              type: pSpec.jsonType || (pSpec.type === 'number' ? 'number' : pSpec.type === 'boolean' ? 'boolean' : pSpec.type === 'array' ? 'array' : pSpec.type === 'object' ? 'object' : 'string'),
+              type: resolvedType,
               description: pSpec.description || ''
             };
             if (pSpec.enum) prop.enum = pSpec.enum;
-            if (prop.type === 'array' && pSpec.items) prop.items = pSpec.items;
+            if (resolvedType === 'array') {
+              prop.items = pSpec.items || { type: 'string' };
+            }
             properties[pName] = prop;
           }
         }

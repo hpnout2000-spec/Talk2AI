@@ -1,17 +1,21 @@
 /* ════════════════════════════════════════════════════════════════════
    Selection Floating Toolbar & Morphing Translation Card
    Handles text selection in Character Chat (#chat-messages) and GenAI (#genai-messages).
-   Translates instantaneously on CPU via local MarianMT (Transformers.js).
+   Translates instantaneously on CPU via Firefox Translations (Bergamot WASM).
    ════════════════════════════════════════════════════════════════════ */
 
 import { translationService } from '../services/translation-service.js';
-import { setGenAIReplyQuote } from './genai-panel.js';
+import { setGenAIReplyQuote, openGenAIPanel } from './genai-panel.js';
+import { resolveChatUserName } from './chat.js';
+import { appState } from '../state.js';
+import { chatStore } from '../services/chat-store.js';
 import { escapeHtml } from '../utils/helpers.js';
 
 let toolbarEl = null;
 let actionsRowEl = null;
 let btnReplyEl = null;
 let btnTranslateEl = null;
+let btnQuoteGenaiEl = null;
 let translateTextEl = null;
 let loadingDotsEl = null;
 let resultCardEl = null;
@@ -22,6 +26,7 @@ let btnCloseEl = null;
 
 let currentSelectedText = '';
 let currentTargetContainer = null; // 'chat' or 'genai'
+let currentQuoteMeta = null;
 let isTranslating = false;
 let isResultShown = false;
 let lastTranslatedText = '';
@@ -43,6 +48,7 @@ export function initSelectionToolbar() {
   actionsRowEl = toolbarEl.querySelector('.toolbar-actions-row');
   btnReplyEl = document.getElementById('btn-selection-reply');
   btnTranslateEl = document.getElementById('btn-selection-translate');
+  btnQuoteGenaiEl = document.getElementById('btn-selection-quote-genai');
   translateTextEl = btnTranslateEl?.querySelector('.btn-translate-text');
   loadingDotsEl = btnTranslateEl?.querySelector('.morph-loading-dots');
 
@@ -241,6 +247,7 @@ export function initSelectionToolbar() {
     isResultShown = false;
     currentSelectedText = '';
     currentTargetContainer = null;
+    currentQuoteMeta = null;
 
     toolbarEl.classList.remove('is-translating', 'is-expanded-result', 'morph-settled');
     toolbarEl.style.transition = '';
@@ -258,9 +265,120 @@ export function initSelectionToolbar() {
       btnReplyEl.classList.remove('hidden');
     }
 
+    if (btnQuoteGenaiEl) {
+      btnQuoteGenaiEl.classList.remove('fade-out-collapse');
+      btnQuoteGenaiEl.classList.remove('hidden');
+    }
+
     if (translateTextEl) translateTextEl.classList.remove('hidden');
     if (loadingDotsEl) loadingDotsEl.classList.add('hidden');
     if (btnTranslateEl) btnTranslateEl.disabled = false;
+  }
+
+  function extractCharacterChatQuoteMeta(range) {
+    const getEl = (node) =>
+      node ? (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) : null;
+
+    const characterName = appState.currentCharacter?.name || 'Character';
+    const session = appState.currentChat || chatStore.getCurrentSession();
+
+    const startMsgEl = getEl(range.startContainer)?.closest('.message');
+    const endMsgEl = getEl(range.endContainer)?.closest('.message');
+    const ancestorEl = getEl(range.commonAncestorContainer);
+    const msgEl = ancestorEl?.closest('.message') || startMsgEl || endMsgEl;
+
+    if (startMsgEl && endMsgEl && startMsgEl !== endMsgEl) {
+      return {
+        source: 'character_chat',
+        sourceDesc: `multiple messages in the character chat with ${characterName}`,
+        sourceBadge: characterName
+      };
+    }
+
+    if (!msgEl) {
+      return {
+        source: 'character_chat',
+        sourceDesc: `the character chat with ${characterName}`,
+        sourceBadge: characterName
+      };
+    }
+
+    const msgId = msgEl.dataset.messageId || null;
+    const allMsgs = Array.isArray(session?.messages) ? session.messages : [];
+    const msgObj = msgId ? allMsgs.find(m => String(m.id) === String(msgId)) : null;
+
+    const role = msgObj?.role || (msgEl.classList.contains('user') ? 'user' : 'assistant');
+    const isBtw = Boolean(msgObj?.isBtw || msgEl.classList.contains('btw-message'));
+    const isThinking = Boolean(
+      ancestorEl?.closest('.thinking-inline') ||
+      getEl(range.startContainer)?.closest('.thinking-inline')
+    );
+
+    let messageNumber = null;
+    if (!isBtw && msgId && allMsgs.length > 0) {
+      const chatMsgs = allMsgs.filter(m => m.role !== 'system' && !m.isBtw);
+      const idx = chatMsgs.findIndex(m => String(m.id) === String(msgId));
+      if (idx !== -1) {
+        messageNumber = idx + 1;
+      }
+    }
+
+    if (role === 'user') {
+      const senderName = resolveChatUserName(session);
+      if (isBtw) {
+        return {
+          source: 'character_chat',
+          sourceDesc: `${senderName}'s /btw message in the character chat with ${characterName}`,
+          sourceBadge: `${senderName} (/btw)`
+        };
+      }
+      if (messageNumber !== null) {
+        return {
+          source: 'character_chat',
+          sourceDesc: `${senderName}'s (user's) message #${messageNumber} in the character chat with ${characterName}`,
+          sourceBadge: `${senderName} #${messageNumber}`
+        };
+      }
+      return {
+        source: 'character_chat',
+        sourceDesc: `${senderName}'s (user's) message in the character chat with ${characterName}`,
+        sourceBadge: senderName
+      };
+    }
+
+    if (isBtw) {
+      return {
+        source: 'character_chat',
+        sourceDesc: `a /btw response by ${characterName} in the character chat`,
+        sourceBadge: `${characterName} (/btw)`
+      };
+    }
+    if (isThinking) {
+      if (messageNumber !== null) {
+        return {
+          source: 'character_chat',
+          sourceDesc: `${characterName}'s thinking block in message #${messageNumber} of the character chat`,
+          sourceBadge: `${characterName} #${messageNumber}`
+        };
+      }
+      return {
+        source: 'character_chat',
+        sourceDesc: `${characterName}'s thinking block in the character chat`,
+        sourceBadge: characterName
+      };
+    }
+    if (messageNumber !== null) {
+      return {
+        source: 'character_chat',
+        sourceDesc: `${characterName}'s message #${messageNumber} in the character chat`,
+        sourceBadge: `${characterName} #${messageNumber}`
+      };
+    }
+    return {
+      source: 'character_chat',
+      sourceDesc: `${characterName}'s message in the character chat`,
+      sourceBadge: characterName
+    };
   }
 
   function handleSelection() {
@@ -323,14 +441,14 @@ export function initSelectionToolbar() {
     resetToolbarState();
     currentSelectedText = text;
     currentTargetContainer = target;
+    currentQuoteMeta = target === 'chat' ? extractCharacterChatQuoteMeta(range) : null;
 
-    // In GenAI: show Reply button. In Character Chat: hide Reply button (translate only)
+    // In GenAI: show Reply + Translate. In Character Chat: show Translate + Quote to GenAI.
     if (btnReplyEl) {
-      if (target === 'genai') {
-        btnReplyEl.classList.remove('hidden');
-      } else {
-        btnReplyEl.classList.add('hidden');
-      }
+      btnReplyEl.classList.toggle('hidden', target !== 'genai');
+    }
+    if (btnQuoteGenaiEl) {
+      btnQuoteGenaiEl.classList.toggle('hidden', target !== 'chat');
     }
 
     // Unhide so we can measure exact pill size at current button layout
@@ -372,7 +490,7 @@ export function initSelectionToolbar() {
     }
   }
 
-  // Reply Button Click
+  // Reply Button Click (GenAI panel)
   if (btnReplyEl) {
     btnReplyEl.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -382,6 +500,26 @@ export function initSelectionToolbar() {
         window.getSelection().removeAllRanges();
       }
       hideToolbar();
+    });
+  }
+
+  // Quote to GenAI Button Click (Character Chat)
+  if (btnQuoteGenaiEl) {
+    btnQuoteGenaiEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const selectedText = currentSelectedText;
+      const quoteMeta = currentQuoteMeta;
+      window.getSelection()?.removeAllRanges();
+      hideToolbar();
+
+      if (selectedText && typeof setGenAIReplyQuote === 'function') {
+        const isGenAIOpen = document.body.classList.contains('genai-sidebar-open');
+        if (!isGenAIOpen && typeof openGenAIPanel === 'function') {
+          openGenAIPanel();
+        }
+        setGenAIReplyQuote(selectedText, quoteMeta);
+      }
     });
   }
 
@@ -396,9 +534,12 @@ export function initSelectionToolbar() {
       isTranslating = true;
       btnTranslateEl.disabled = true;
 
-      // 1. Smoothly fade out and collapse sibling buttons (e.g. Reply button in GenAI)
+      // 1. Smoothly fade out and collapse sibling buttons (Reply in GenAI, Quote to GenAI in Chat)
       if (btnReplyEl && !btnReplyEl.classList.contains('hidden')) {
         btnReplyEl.classList.add('fade-out-collapse');
+      }
+      if (btnQuoteGenaiEl && !btnQuoteGenaiEl.classList.contains('hidden')) {
+        btnQuoteGenaiEl.classList.add('fade-out-collapse');
       }
 
       // 2. Morph the Translate pill smoothly into a compact 3-dot pulsing capsule
@@ -418,15 +559,12 @@ export function initSelectionToolbar() {
       const startTime = Date.now();
       const detectedDir = translationService.detectDirection(currentSelectedText);
       const isLoaded = translationService.isModelLoaded(detectedDir);
-      if (!isLoaded && window.showToast) {
-        window.showToast('Loading translation model (~15-30s on first use)...', 'info');
-      }
 
       try {
         const translationPromise = translationService.translate(currentSelectedText, detectedDir);
-        const timeoutMs = isLoaded ? 20000 : 75000;
+        const timeoutMs = isLoaded ? 15000 : 45000;
         const timeoutPromise = new Promise((_, reject) => {
-          setTimeout(() => reject(new Error(isLoaded ? 'Translation timed out.' : 'Model initialization timed out. Please check Settings > Language.')), timeoutMs);
+          setTimeout(() => reject(new Error(isLoaded ? 'Translation timed out.' : 'Translation model initialization timed out.')), timeoutMs);
         });
 
         const result = await Promise.race([translationPromise, timeoutPromise]);

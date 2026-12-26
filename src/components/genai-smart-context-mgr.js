@@ -170,10 +170,12 @@ export function initSmartContextMgr() {
   if (btnOpenGear) {
     btnOpenGear.addEventListener('click', async (e) => {
       e.stopPropagation();
-      // Hide the chat popover dropdown
-      const chatMenuPopover = document.getElementById('genai-chat-menu-popover');
-      if (chatMenuPopover) {
-        chatMenuPopover.classList.add('hidden');
+      // Smoothly close the morphing chat menu
+      if (window.closeGenaiChatMenu) {
+        window.closeGenaiChatMenu();
+      } else {
+        const chatMenuPopover = document.getElementById('genai-chat-menu-popover');
+        if (chatMenuPopover) chatMenuPopover.classList.add('hidden');
       }
       loadSettingsToSC();
       renderSmartContextChats();

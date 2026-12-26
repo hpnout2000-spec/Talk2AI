@@ -1156,7 +1156,7 @@ body.sidebar-collapsed .sidebar,
   color: var(--text-primary);
   --glass-border-color: rgba(255, 255, 255, 0.34);
   box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
-  transform: translateY(-1px) scale(1.05);
+  transform: scale(1.05);
 }
 
 #character-modal #btn-close-character-modal:active {
@@ -1231,7 +1231,6 @@ body.sidebar-collapsed .sidebar,
   --glass-border-color: rgba(255, 255, 255, 0.34);
   box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
   background: rgba(255, 255, 255, 0.09) !important;
-  transform: translateY(-1px);
 }
 
 #character-modal .char-footer-btn:active {

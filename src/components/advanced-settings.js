@@ -452,10 +452,10 @@ export function initAdvancedSettings() {
     };
 
     const updateUI = () => {
-      if (tempValEl) tempValEl.textContent = parseFloat(tempEl.value).toFixed(2);
-      if (minValEl) minValEl.textContent = parseFloat(minEl.value).toFixed(2);
-      if (maxValEl) maxValEl.textContent = parseFloat(maxEl.value).toFixed(2);
-      if (rangeValEl) rangeValEl.textContent = parseFloat(rangeEl.value).toFixed(2);
+      if (tempValEl) tempValEl.textContent = formatRangeBadgeValue(tempEl);
+      if (minValEl) minValEl.textContent = formatRangeBadgeValue(minEl);
+      if (maxValEl) maxValEl.textContent = formatRangeBadgeValue(maxEl);
+      if (rangeValEl) rangeValEl.textContent = formatRangeBadgeValue(rangeEl);
       
       setRangeFill(tempEl);
       setRangeFill(minEl);
@@ -729,7 +729,7 @@ function loadSettingsToUI() {
   setRangeValue('adv-setting-top-k', 'adv-top-k-value', currentSettings.top_k);
   setRangeValue('adv-setting-rep-penalty', 'adv-rep-penalty-value', currentSettings.rep_penalty);
   setRangeValue('adv-setting-smoothing-factor', 'adv-smoothing-factor-value', currentSettings.smoothing_factor || 0);
-  setRangeValue('adv-setting-min-p', 'adv-min-p-value', currentSettings.min_p || 0.05);
+  setRangeValue('adv-setting-min-p', 'adv-min-p-value', currentSettings.min_p ?? 0.05);
   if (document.getElementById('adv-setting-min-p-enabled')) document.getElementById('adv-setting-min-p-enabled').checked = currentSettings.min_p_enabled ?? true;
   setRangeValue('adv-setting-adaptive-target', 'adv-adaptive-target-value', currentSettings.adaptive_target || 0.8);
   if (document.getElementById('adv-setting-adaptive-target-enabled')) document.getElementById('adv-setting-adaptive-target-enabled').checked = currentSettings.adaptive_target_enabled ?? true;
@@ -1560,7 +1560,7 @@ function applyGenerationPreset(presetId, isGenAI) {
     setRangeValue('adv-setting-genai-top-k', 'adv-genai-top-k-value', source.top_k);
     setRangeValue('adv-setting-genai-rep-penalty', 'adv-genai-rep-penalty-value', source.rep_penalty);
     setRangeValue('adv-setting-genai-smoothing-factor', 'adv-genai-smoothing-factor-value', source.smoothing_factor || 0);
-    setRangeValue('adv-setting-genai-min-p', 'adv-genai-min-p-value', source.min_p || 0.05);
+    setRangeValue('adv-setting-genai-min-p', 'adv-genai-min-p-value', source.min_p ?? 0.05);
     if (document.getElementById('adv-setting-genai-min-p-enabled')) document.getElementById('adv-setting-genai-min-p-enabled').checked = source.min_p_enabled ?? true;
     setRangeValue('adv-setting-genai-adaptive-target', 'adv-genai-adaptive-target-value', source.adaptive_target || 0.8);
     if (document.getElementById('adv-setting-genai-adaptive-target-enabled')) document.getElementById('adv-setting-genai-adaptive-target-enabled').checked = source.adaptive_target_enabled ?? true;
@@ -1621,7 +1621,7 @@ function applyGenerationPreset(presetId, isGenAI) {
     setRangeValue('adv-setting-top-k', 'adv-top-k-value', source.top_k);
     setRangeValue('adv-setting-rep-penalty', 'adv-rep-penalty-value', source.rep_penalty);
     setRangeValue('adv-setting-smoothing-factor', 'adv-smoothing-factor-value', source.smoothing_factor || 0);
-    setRangeValue('adv-setting-min-p', 'adv-min-p-value', source.min_p || 0.05);
+    setRangeValue('adv-setting-min-p', 'adv-min-p-value', source.min_p ?? 0.05);
     if (document.getElementById('adv-setting-min-p-enabled')) document.getElementById('adv-setting-min-p-enabled').checked = source.min_p_enabled ?? true;
     setRangeValue('adv-setting-adaptive-target', 'adv-adaptive-target-value', source.adaptive_target || 0.8);
     if (document.getElementById('adv-setting-adaptive-target-enabled')) document.getElementById('adv-setting-adaptive-target-enabled').checked = source.adaptive_target_enabled ?? true;
@@ -1866,17 +1866,40 @@ function updateEditingPreset() {
   }
 }
 
+function ensureStepSupportsValue(input, numVal) {
+  if (!input || !Number.isFinite(numVal)) return;
+  if (!input.dataset.baseStep) {
+    input.dataset.baseStep = input.step || '1';
+  }
+  const baseStep = parseFloat(input.dataset.baseStep);
+  const min = parseFloat(input.min);
+  if (!Number.isFinite(baseStep) || baseStep <= 0) return;
+
+  const offset = Number.isFinite(min) ? (numVal - min) : numVal;
+  const remainder = Math.abs(offset / baseStep - Math.round(offset / baseStep));
+  if (remainder < 1e-6) {
+    input.step = input.dataset.baseStep;
+  } else if (Number.isInteger(numVal) && Number.isInteger(baseStep)) {
+    input.step = '1';
+  } else {
+    input.step = 'any';
+  }
+}
+
 function formatRangeBadgeValue(input) {
   if (!input) return '';
-  const step = parseFloat(input.step) || 1;
-  const val = parseFloat(input.value) || 0;
-  if (step >= 1 && Number.isInteger(parseFloat(input.min))) {
+  const baseStepStr = input.dataset.baseStep || input.step || '1';
+  const baseStep = parseFloat(baseStepStr) || 1;
+  const val = parseFloat(input.value);
+  if (!Number.isFinite(val)) return '0';
+  if (baseStep >= 1 && Number.isInteger(parseFloat(input.min))) {
     return Math.round(val).toString();
   }
-  if (step <= 0.05) {
-    return val.toFixed(2);
-  }
-  if (step < 1) {
+  if (baseStep < 1) {
+    const rounded = Number(val.toFixed(2));
+    if (Math.abs(val - rounded) > 1e-9) {
+      return val.toFixed(6).replace(/0+$/, '').replace(/\.$/, '');
+    }
     return val.toFixed(2);
   }
   return val.toString();
@@ -1887,12 +1910,22 @@ function setupRangeInput(inputId, valueId, isGenAI = null) {
   const valueEl = document.getElementById(valueId);
   if (!input || !valueEl) return;
 
+  if (!input.dataset.baseStep) {
+    input.dataset.baseStep = input.step || '1';
+  }
+
+  input.addEventListener('pointerdown', () => {
+    if (input.dataset.baseStep && input.step !== input.dataset.baseStep) {
+      input.step = input.dataset.baseStep;
+    }
+  });
+
   input.addEventListener('input', () => {
     valueEl.textContent = formatRangeBadgeValue(input);
     const min = parseFloat(input.min);
     const max = parseFloat(input.max);
     const val = parseFloat(input.value);
-    const pct = ((val - min) / (max - min)) * 100;
+    const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
     input.style.setProperty('--range-fill', `${pct}%`);
     
     if (isGenAI !== null && currentSettings?.active_generation_preset_id === currentSettings?.active_genai_generation_preset_id) {
@@ -1901,10 +1934,11 @@ function setupRangeInput(inputId, valueId, isGenAI = null) {
       const otherInput = document.getElementById(otherInputId);
       const otherValueEl = document.getElementById(otherValueId);
       if (otherInput) {
+        ensureStepSupportsValue(otherInput, val);
         otherInput.value = input.value;
         const oMin = parseFloat(otherInput.min);
         const oMax = parseFloat(otherInput.max);
-        const oPct = ((val - oMin) / (oMax - oMin)) * 100;
+        const oPct = oMax > oMin ? ((val - oMin) / (oMax - oMin)) * 100 : 0;
         otherInput.style.setProperty('--range-fill', `${oPct}%`);
       }
       if (otherValueEl) {
@@ -1915,6 +1949,89 @@ function setupRangeInput(inputId, valueId, isGenAI = null) {
     if (isGenAI !== null) {
       updateActiveGenerationPreset(isGenAI);
     }
+  });
+
+  // Click badge to type an exact value from the keyboard
+  valueEl.classList.add('sampler-badge-editable');
+  valueEl.title = 'Click to enter value';
+
+  valueEl.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (valueEl.classList.contains('is-editing')) return;
+
+    const currentText = formatRangeBadgeValue(input);
+    const sizer = document.createElement('span');
+    sizer.className = 'sampler-badge-sizer';
+    sizer.dataset.value = currentText;
+
+    const editor = document.createElement('input');
+    editor.type = 'text';
+    editor.size = 1;
+    editor.inputMode = 'decimal';
+    editor.className = 'sampler-badge-input';
+    editor.value = currentText;
+
+    sizer.appendChild(editor);
+    valueEl.classList.add('is-editing');
+    valueEl.textContent = '';
+    valueEl.appendChild(sizer);
+    editor.focus();
+    editor.select();
+
+    editor.addEventListener('input', () => {
+      sizer.dataset.value = editor.value;
+    });
+
+    let finished = false;
+    const finish = (commit) => {
+      if (finished) return;
+      finished = true;
+
+      const raw = editor.value.trim().replace(',', '.');
+      sizer.remove();
+      valueEl.classList.remove('is-editing');
+
+      if (!commit || raw === '') {
+        valueEl.textContent = formatRangeBadgeValue(input);
+        return;
+      }
+
+      let parsed = Number(raw);
+      if (!Number.isFinite(parsed)) {
+        valueEl.textContent = formatRangeBadgeValue(input);
+        return;
+      }
+
+      const min = parseFloat(input.min);
+      const max = parseFloat(input.max);
+      if (Number.isFinite(min) && parsed < min) parsed = min;
+      if (Number.isFinite(max) && parsed > max) parsed = max;
+
+      const baseStep = parseFloat(input.dataset.baseStep || input.step) || 1;
+      if (baseStep >= 1 && Number.isInteger(min)) {
+        parsed = Math.round(parsed);
+      }
+
+      ensureStepSupportsValue(input, parsed);
+      input.value = String(parsed);
+      valueEl.textContent = formatRangeBadgeValue(input);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+
+    editor.addEventListener('click', (ev) => ev.stopPropagation());
+    editor.addEventListener('keydown', (ev) => {
+      ev.stopPropagation();
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        finish(true);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        finish(false);
+      }
+    });
+    editor.addEventListener('blur', () => finish(true));
   });
 }
 
@@ -2047,11 +2164,17 @@ function setRangeValue(inputId, valueId, value) {
   const input = document.getElementById(inputId);
   const valueEl = document.getElementById(valueId);
   if (input && value !== undefined && value !== null) {
-    input.value = value;
+    const numVal = parseFloat(value);
+    if (Number.isFinite(numVal)) {
+      ensureStepSupportsValue(input, numVal);
+      input.value = String(numVal);
+    } else {
+      input.value = value;
+    }
     if (valueEl) valueEl.textContent = formatRangeBadgeValue(input);
     const min = parseFloat(input.min);
     const max = parseFloat(input.max);
-    const pct = ((parseFloat(value) - min) / (max - min)) * 100;
+    const pct = max > min ? ((parseFloat(input.value) - min) / (max - min)) * 100 : 0;
     input.style.setProperty('--range-fill', `${pct}%`);
   }
 }

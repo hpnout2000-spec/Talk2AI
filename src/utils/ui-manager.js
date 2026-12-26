@@ -79,12 +79,10 @@ class WindowManager {
       }
     });
 
-    // 2. Ищем ВСЕ элементы нижнего уровня динамически
-    // Берем левый сайдбар, главный контент и любой видимый правый сайдбар
+    // 2. Block interaction on base panels while any modal is open (no push-back/blur transform)
     const baseElements = document.querySelectorAll('.sidebar, .main-content, .right-sidebar:not(.hidden)');
-    const topActiveModal = effectiveStackSize > 0 ? this.stack[effectiveStackSize - 1] : null;
-    document.body.classList.toggle('modal-no-bg-blur', topActiveModal?.id === 'advanced-settings-modal');
-    
+    document.body.classList.remove('modal-no-bg-blur');
+
     const baseDepth = effectiveStackSize;
     baseElements.forEach(el => {
       if (baseDepth > 0) {

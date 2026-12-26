@@ -4,6 +4,7 @@
 
 import { generateId } from '../utils/helpers.js';
 import { localSyncService } from './local-sync-service.js';
+import { noveltyLedgerService } from './novelty-ledger-service.js';
 
 let characters = [];
 
@@ -175,6 +176,7 @@ export const characterStore = {
 
   async delete(id) {
     characters = characters.filter(c => c.id !== id);
+    noveltyLedgerService.removeLocalCacheForCharacter(id);
     const dataStr = JSON.stringify(characters);
     try { localStorage.setItem('llmchat_characters', dataStr); } catch (e) {}
 

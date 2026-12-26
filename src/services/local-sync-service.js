@@ -240,6 +240,15 @@ class LocalSyncService {
     });
   }
 
+  pushNoveltyLedgerToHost(characterId, ledgerData) {
+    if (!this.isClientMode) return;
+    this._pushWithRetry(`${this.hostBaseUrl}/push/novelty_ledger?key=${encodeURIComponent(this.hostKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ character_id: characterId, data: ledgerData }),
+    });
+  }
+
   pushGenaiMemoriesToHost(memoriesData) {
     if (!this.isClientMode) return;
     this._pushWithRetry(`${this.hostBaseUrl}/push/genai_memories?key=${encodeURIComponent(this.hostKey)}`, {
@@ -446,6 +455,15 @@ class LocalSyncService {
       for (const [charId, memoryData] of Object.entries(bundle.memories)) {
         try {
           await invoke('save_memory', { characterId: charId, data: JSON.stringify(memoryData) });
+        } catch { /* ignore */ }
+      }
+    }
+
+    // 4b. Novelty Ledgers
+    if (bundle.novelty_ledgers && typeof bundle.novelty_ledgers === 'object') {
+      for (const [charId, ledgerData] of Object.entries(bundle.novelty_ledgers)) {
+        try {
+          await invoke('save_novelty_ledger', { characterId: charId, data: JSON.stringify(ledgerData) });
         } catch { /* ignore */ }
       }
     }

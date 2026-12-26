@@ -298,7 +298,7 @@ export const characterTool = {
       example: { tool: 'character', action: 'edit', id: 'char_abc', field: 'description', mode: 'replace', old_text: 'short dark hair', new_text: 'long silver hair' }
     },
     create: {
-      summary: 'Create a brand new character card.',
+      summary: 'Create a brand new character card. It is recommended to fill in only Name, Description, and First message, and leave the remaining fields untouched unless the user explicitly asks.',
       preamble: 'required_short',
       fasterAction: true,
       params: {
@@ -310,7 +310,7 @@ export const characterTool = {
         system_prompt: { type: 'string', description: 'Optional character system prompt.' },
         image_tags: { type: 'string', description: 'Optional ComfyUI image tags.' }
       },
-      example: { tool: 'character', action: 'create', name: 'Aelira', description: 'Elven archmage...', personality: 'Calm, sharp-tongued', scenario: 'Moonlit tower', first_message: 'You are late.' }
+      example: { tool: 'character', action: 'create', name: 'Aelira', description: 'Elven archmage...', first_message: 'You are late.' }
     },
     delete: {
       summary: 'Permanently delete a character card (requires user approval).',

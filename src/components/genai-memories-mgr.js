@@ -26,11 +26,17 @@ export function initGenAIMemoriesMgr() {
     return;
   }
 
+  const syncAddBtnState = () => {
+    if (!btnAdd || !inputNew) return;
+    btnAdd.classList.toggle('is-ready', inputNew.value.trim().length > 0);
+  };
+
   // Open inside Settings Float & Morph (level 2 under GenAI)
   if (btnOpen) {
     btnOpen.addEventListener('click', () => {
       currentlyEditingId = null;
       if (inputNew) inputNew.value = '';
+      syncAddBtnState();
       renderMemories();
       openSettingsView('genai-memories');
     });
@@ -55,8 +61,9 @@ export function initGenAIMemoriesMgr() {
     btnAdd.addEventListener('click', addMemory);
   }
 
-  // Support Ctrl+Enter to submit inside the textarea
+  // Support Ctrl+Enter to submit inside the textarea + live button state
   if (inputNew) {
+    inputNew.addEventListener('input', syncAddBtnState);
     inputNew.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
@@ -80,6 +87,7 @@ export function initGenAIMemoriesMgr() {
       }
       currentlyEditingId = null;
       if (inputNew) inputNew.value = '';
+      syncAddBtnState();
       renderMemories();
       openSettingsView('genai-memories', { fromExternal: true });
     });
@@ -117,6 +125,8 @@ async function addMemory() {
 
   genaiMemoryStore.add(content);
   inputNew.value = '';
+  const btnAdd = document.getElementById('btn-add-genai-memory');
+  if (btnAdd) btnAdd.classList.remove('is-ready');
   showToast('Fact added to GenAI memory');
   renderMemories();
 }
@@ -143,6 +153,7 @@ async function clearAllMemories() {
 export function renderMemories() {
   const container = document.getElementById('genai-memories-list-container');
   const countEl = document.getElementById('genai-memories-count');
+  const btnClearAll = document.getElementById('btn-clear-all-genai-memories');
   if (!container) return;
 
   const memories = genaiMemoryStore.getAll();
@@ -151,15 +162,23 @@ export function renderMemories() {
     countEl.textContent = memories.length;
   }
 
+  if (btnClearAll) {
+    btnClearAll.classList.toggle('is-empty', memories.length === 0);
+  }
+
   if (memories.length === 0) {
     container.innerHTML = `
-      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; padding: var(--space-6) 0; color: var(--text-tertiary); text-align: center; gap: 8px;">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 32px; height: 32px; color: var(--text-tertiary); opacity: 0.6;">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-          <polyline points="14 2 14 8 20 8"></polyline>
-        </svg>
-        <div style="font-size: var(--text-sm); font-weight: 500;">No memories saved yet</div>
-        <div style="font-size: var(--text-xs); opacity: 0.8; max-width: 280px;">GenAI will remember facts you tell it, or you can manually add facts above.</div>
+      <div class="genai-mem-empty">
+        <div class="genai-mem-empty-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="16" y1="17" x2="8" y2="17"></line>
+          </svg>
+        </div>
+        <div class="genai-mem-empty-title">No memories saved yet</div>
+        <div class="genai-mem-empty-desc">GenAI will remember facts you tell it, or you can manually add facts above.</div>
       </div>
     `;
     return;
@@ -170,18 +189,28 @@ export function renderMemories() {
 
     if (isEditing) {
       return `
-        <div class="memory-entry editing" data-id="${entry.id}">
-          <div class="memory-entry-icon">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width: 14px; height: 14px; color: var(--text-accent); display: block; margin-top: 2px;">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-              <polyline points="14 2 14 8 20 8"></polyline>
+        <div class="genai-mem-card editing" data-id="${entry.id}">
+          <div class="genai-mem-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+              <path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
             </svg>
           </div>
-          <div class="memory-entry-body" style="display: flex; flex-direction: column; gap: 8px; width: 100%;">
-            <textarea class="edit-memory-textarea" style="width: 100%; min-height: 70px; padding: 10px; background: var(--bg-primary); border: 1px solid var(--border-light); border-radius: var(--radius-md); color: var(--text-primary); outline: none; font-family: var(--font-sans); font-size: var(--text-sm); resize: vertical; margin-bottom: 4px;">${escapeHtml(entry.content)}</textarea>
-            <div style="display: flex; gap: 8px; justify-content: flex-end;">
-              <button class="btn-secondary small btn-edit-cancel" type="button" style="padding: 4px 10px; font-size: 11px; border-radius: var(--radius-sm);">Cancel</button>
-              <button class="btn-primary small btn-edit-save" type="button" style="padding: 4px 10px; font-size: 11px; border-radius: var(--radius-sm); background: var(--accent-primary); color: #212121; border: none; cursor: pointer; font-weight: 600;">Save</button>
+          <div class="genai-mem-body genai-mem-edit-body">
+            <textarea class="edit-memory-textarea genai-mem-edit-textarea">${escapeHtml(entry.content)}</textarea>
+            <div class="genai-mem-edit-footer">
+              <span class="genai-mem-shortcut-hint">
+                <kbd>Ctrl</kbd><span class="genai-mem-shortcut-plus">+</span><kbd>Enter</kbd> save · <kbd>Esc</kbd> cancel
+              </span>
+              <div class="genai-mem-edit-actions">
+                <button class="genai-mem-pill-btn genai-mem-pill-ghost btn-edit-cancel" type="button">Cancel</button>
+                <button class="genai-mem-pill-btn genai-mem-pill-save btn-edit-save" type="button">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                  <span>Save</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -189,31 +218,35 @@ export function renderMemories() {
     }
 
     return `
-      <div class="memory-entry" data-id="${entry.id}">
-        <div class="memory-entry-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width: 14px; height: 14px; color: var(--text-accent); display: block; margin-top: 2px;">
+      <div class="genai-mem-card" data-id="${entry.id}">
+        <div class="genai-mem-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
             <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
             <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="16" y1="13" x2="8" y2="13"></line>
+            <line x1="13" y1="17" x2="8" y2="17"></line>
           </svg>
         </div>
-        <div class="memory-entry-body">
-          <div class="memory-entry-content" style="white-space: pre-wrap;">${escapeHtml(entry.content)}</div>
-          <div class="memory-entry-meta">
-            <span data-timestamp="${entry.timestamp || ''}" data-custom-tooltip="${formatExactTime(entry.timestamp)}">${formatTime(entry.timestamp)}</span>
+        <div class="genai-mem-body">
+          <div class="genai-mem-content">${escapeHtml(entry.content)}</div>
+          <div class="genai-mem-meta">
+            <span class="genai-mem-time" data-timestamp="${entry.timestamp || ''}" data-custom-tooltip="${formatExactTime(entry.timestamp)}">${formatTime(entry.timestamp)}</span>
           </div>
         </div>
-        <button class="memory-entry-edit" data-id="${entry.id}" title="Edit memory">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-            <path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-          </svg>
-        </button>
-        <button class="memory-entry-delete" data-id="${entry.id}" title="Delete memory">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="3 6 5 6 21 6"></polyline>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-          </svg>
-        </button>
+        <div class="genai-mem-actions">
+          <button class="genai-mem-action-btn memory-entry-edit" data-id="${entry.id}" type="button" title="Edit memory" aria-label="Edit memory">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
+              <path d="M18.5 2.5a2.121 2.121 0 1 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
+            </svg>
+          </button>
+          <button class="genai-mem-action-btn genai-mem-action-delete memory-entry-delete" data-id="${entry.id}" type="button" title="Delete memory" aria-label="Delete memory">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+          </button>
+        </div>
       </div>
     `;
   }).join('');

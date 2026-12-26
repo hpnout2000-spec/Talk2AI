@@ -888,19 +888,37 @@ export function escapeHtml(text) {
     .replace(/'/g, '&#39;');
 }
 
+const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const normalizeReasoningTag = (tag) => (typeof tag === 'string' ? unescapeString(tag).trim() : '');
+
+const DEFAULT_THINKING_OPEN_PATTERN = '<\\|?\\s*channel\\s*\\|?>?\\s*thought|<\\|?\\s*think(?:ing)?\\s*\\|?>|<\\|?\\s*thought\\s*\\|?>|<\\|?\\s*reasoning\\s*\\|?>|\\[THINK(?:ING)?\\]|\\[REASONING\\]';
+const DEFAULT_THINKING_CLOSE_PATTERN = '<\\/\\s*think(?:ing)?\\s*>|<\\/\\s*thought\\s*>|<\\/\\s*reasoning\\s*>|<\\|?\\s*\\/?\\s*channel\\s*\\|?>|<channel\\|?>|<\\|?\\s*\\/+\\s*think(?:ing)?\\s*\\|?>|<\\|?\\s*\\/+\\s*thought\\s*\\|?>|<\\|end_of_thought\\|?>|<\\|thought_end\\|?>|\\[\\/think(?:ing)?\\]|\\[\\/reasoning\\]|\\[THINKING_END\\]';
+
+function buildThinkingPatterns(customOpen = null, customClose = null) {
+  const normOpen = normalizeReasoningTag(customOpen);
+  const normClose = normalizeReasoningTag(customClose);
+  const openPattern = normOpen ? `${escapeRegExp(normOpen)}|${DEFAULT_THINKING_OPEN_PATTERN}` : DEFAULT_THINKING_OPEN_PATTERN;
+  const closePattern = normClose ? `${escapeRegExp(normClose)}|${DEFAULT_THINKING_CLOSE_PATTERN}` : DEFAULT_THINKING_CLOSE_PATTERN;
+  return { normOpen, normClose, openPattern, closePattern };
+}
+
+/**
+ * Checks whether text contains any default or configured custom thinking tag.
+ */
+export function hasInlineThinkingTag(text, customOpen = null, customClose = null) {
+  if (typeof text !== 'string' || !text) return false;
+  const { openPattern, closePattern } = buildThinkingPatterns(customOpen, customClose);
+  return new RegExp(`(?:${openPattern}|${closePattern})`, 'i').test(text);
+}
+
 /**
  * Parse thinking blocks from response
  * Returns { thinking: string|null, content: string }
  */
 export function parseThinking(text, customOpen = null, customClose = null) {
   if (typeof text !== 'string') return { thinking: null, content: '' };
-  
-  const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const defaultOpen = '<\\|?\\s*channel\\s*\\|?>?\\s*thought|<\\|?\\s*think(?:ing)?\\s*\\|?>|<\\|?\\s*thought\\s*\\|?>|<\\|?\\s*reasoning\\s*\\|?>|\\[THINK(?:ING)?\\]|\\[REASONING\\]';
-  const openPattern = customOpen ? escapeRegExp(customOpen) + '|' + defaultOpen : defaultOpen;
-  
-  const defaultClose = '<\\/\\s*think(?:ing)?\\s*>|<\\/\\s*thought\\s*>|<\\/\\s*reasoning\\s*>|<\\|?\\s*\\/?\\s*channel\\s*\\|?>|<channel\\|?>|<\\|?\\s*\\/+\\s*think(?:ing)?\\s*\\|?>|<\\|?\\s*\\/+\\s*thought\\s*\\|?>|<\\|end_of_thought\\|?>|<\\|thought_end\\|?>|\\[\\/think(?:ing)?\\]|\\[\\/reasoning\\]|\\[THINKING_END\\]';
-  const closePattern = customClose ? escapeRegExp(customClose) + '|' + defaultClose : defaultClose;
+
+  const { openPattern, closePattern } = buildThinkingPatterns(customOpen, customClose);
 
   const thinkRegex = new RegExp(`(?:${openPattern})([\\s\\S]*?)(?:${closePattern})`, 'i');
   const match = text.match(thinkRegex);
@@ -915,8 +933,8 @@ export function parseThinking(text, customOpen = null, customClose = null) {
     return { thinking, content };
   }
 
-  // If no closing tag was found, but text starts with an open tag:
-  const startMatch = text.match(new RegExp(`^(?:${openPattern})\\s*`, 'i'));
+  // If no closing tag was found, but text starts with an open tag (allowing leading whitespace):
+  const startMatch = text.match(new RegExp(`^\\s*(?:${openPattern})\\s*`, 'i'));
   if (startMatch) {
     const remainder = text.substring(startMatch[0].length);
     const endMatch = remainder.match(new RegExp(closePattern, 'i'));
@@ -950,31 +968,88 @@ export function parseThinking(text, customOpen = null, customClose = null) {
 /**
  * Strips any unclosed leading thinking tags, channel markers, or prefills from the beginning of the response text.
  */
-export function stripLeadingThinkingTags(text, customOpen = null) {
+export function stripLeadingThinkingTags(text, customOpen = null, customClose = null) {
   if (typeof text !== 'string' || !text) return '';
   let clean = text.trimStart();
 
-  // 1. If text starts with a full thinking block with close tag (e.g. <|channel>thought...<channel|> or <think>...</think>), strip it
-  const fullBlockRegex = /^(?:<\|?\s*channel\s*\|?>?\s*thought[\s\S]*?(?:<channel\|?>|<\|channel\|?>|<\|\/channel\|?>)|<\|?\s*(?:think|thought|reasoning)(?:ing)?\s*\|?>[\s\S]*?(?:<\/\s*(?:think|thought|reasoning)(?:ing)?\s*>|<\|?\s*\/+\s*(?:think|thought|reasoning)(?:ing)?\s*\|?>|<\/+\|?\s*(?:think|thought|reasoning)(?:ing)?\s*\|?>|<\|end_of_thought\|?>|<\|thought_end\|?>)|<thought>[\s\S]*?<\/thought>|<reasoning>[\s\S]*?<\/reasoning>|\[THINK(?:ING)?\][\s\S]*?\[\/THINK(?:ING)?\])\s*/i;
+  const { normOpen, normClose, openPattern, closePattern } = buildThinkingPatterns(customOpen, customClose);
+
+  // 1. If text starts with a full thinking block (custom or default) with close tag, strip it
+  const fullBlockRegex = new RegExp(`^(?:${openPattern})[\\s\\S]*?(?:${closePattern})\\s*`, 'i');
   clean = clean.replace(fullBlockRegex, '');
 
-  // 2. Strip only the opening thinking/channel tag at the very beginning of the text
+  // 2. Strip custom open tag if specified (unescaped, case-insensitive)
+  if (normOpen) {
+    clean = clean.replace(new RegExp(`^${escapeRegExp(normOpen)}\\s*`, 'i'), '');
+  }
+
+  // 3. Strip only the opening standard thinking/channel tag at the very beginning of the text
   const openTagPattern = /^(?:<\|?\s*channel\s*\|?>?\s*thought|<\|?\s*(?:think|thought|reasoning)(?:ing)?\s*\|?>|<thought>|<reasoning>|\[THINK(?:ING)?\]|\[REASONING\])\s*/i;
   clean = clean.replace(openTagPattern, '');
-
-  // 3. Strip custom open tag if specified
-  if (customOpen && typeof customOpen === 'string' && clean.startsWith(customOpen.trim())) {
-    clean = clean.substring(customOpen.trim().length);
-  }
 
   // 4. Strip known prefill sentences at the start
   clean = clean.replace(/^Okay,\s*let\s*me\s*think\s*really\s*quickly\s*from\s*a\s*first-person\s*perspective\.?\s*/i, '');
 
-  // 5. Strip any leading channel keywords or closing tags left over at the start
+  // 5. Strip any leading custom or default closing tags / channel keywords left over at the start
+  if (normClose) {
+    clean = clean.replace(new RegExp(`^\\s*${escapeRegExp(normClose)}\\s*`, 'i'), '');
+  }
   clean = clean.replace(/^\s*(?:<channel\|?>|<\|channel\|?>|<\|\/channel\|?>|<\/?(?:think|thought|reasoning)(?:ing)?>|<\|?\/?(?:think|thought|reasoning)\|?>|\[\/?(?:THINK(?:ING)?|REASONING)(?:_END)?\])\s*/i, '');
   clean = clean.replace(/^\s*(?:final_response|commentary|call)\b\s*/i, '');
 
   return clean.trimStart();
+}
+
+/**
+ * Merges assistant prefill with separate delta.reasoning_content and delta.content streams
+ * so an unclosed thinking prefill stays inside `thinking` instead of leaking into `content`.
+ */
+export function mergePrefillWithReasoning(prefill, reasoningText, modelContent, customOpen = null, customClose = null) {
+  const safePrefill = typeof prefill === 'string' ? prefill : '';
+  const safeReasoning = typeof reasoningText === 'string' ? reasoningText : '';
+  const safeModelContent = typeof modelContent === 'string' ? modelContent : '';
+
+  if (!safePrefill) {
+    return {
+      thinking: safeReasoning,
+      content: stripLeadingThinkingTags(safeModelContent, customOpen, customClose)
+    };
+  }
+
+  const prefillParsed = parseStreamThinking(safePrefill, customOpen, customClose);
+  const cleanModelContent = stripLeadingThinkingTags(safeModelContent, customOpen, customClose);
+
+  // Prefill opens a thinking block without closing it (e.g. "[THINK]\nLet me think...")
+  if (prefillParsed.isInThinking) {
+    const prefillThinking = (prefillParsed.thinking || '').replace(/^\s+/, '');
+    const prefillNorm = prefillThinking.trim();
+    const thinking = (prefillNorm && safeReasoning.trimStart().startsWith(prefillNorm))
+      ? safeReasoning
+      : (prefillThinking + safeReasoning);
+    return {
+      thinking,
+      content: (prefillParsed.content ? prefillParsed.content.trimStart() : '') + cleanModelContent
+    };
+  }
+
+  // Prefill contains a complete (closed) thinking block (e.g. "[THINK]...[/THINK]\nSure, ")
+  if (prefillParsed.thinkingStartIdx !== -1) {
+    const prefillThinking = (prefillParsed.thinking || '').trim();
+    const thinking = (prefillThinking && !safeReasoning.trimStart().startsWith(prefillThinking))
+      ? (safeReasoning ? `${prefillThinking}\n\n${safeReasoning}` : prefillThinking)
+      : safeReasoning;
+    const prefillAnswer = prefillParsed.rawContent ? prefillParsed.rawContent.replace(/^\s+/, '') : '';
+    return {
+      thinking,
+      content: prefillAnswer + cleanModelContent
+    };
+  }
+
+  // Plain prefill with no thinking tags
+  return {
+    thinking: safeReasoning,
+    content: safePrefill + cleanModelContent
+  };
 }
 
 /**
@@ -1000,14 +1075,9 @@ export function extractThinkingSnippets(text) {
  */
 export function parseStreamThinking(text, customOpen = null, customClose = null) {
   if (typeof text !== 'string') return { thinking: '', content: '', rawContent: '', isInThinking: false, thinkingStartIdx: -1, thinkingEndIdx: -1 };
-  
-  const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const defaultOpen = '<\\|?\\s*channel\\s*\\|?>?\\s*thought|<\\|?\\s*think(?:ing)?\\s*\\|?>|<\\|?\\s*thought\\s*\\|?>|<\\|?\\s*reasoning\\s*\\|?>|\\[THINK(?:ING)?\\]|\\[REASONING\\]';
-  const openPattern = customOpen ? escapeRegExp(customOpen) + '|' + defaultOpen : defaultOpen;
+
+  const { openPattern, closePattern } = buildThinkingPatterns(customOpen, customClose);
   const startMatch = text.match(new RegExp(openPattern, 'i'));
-  
-  const defaultClose = '<\\/\\s*think(?:ing)?\\s*>|<\\/\\s*thought\\s*>|<\\/\\s*reasoning\\s*>|<\\|?\\s*\\/?\\s*channel\\s*\\|?>|<channel\\|?>|<\\|?\\s*\\/+\\s*think(?:ing)?\\s*\\|?>|<\\|?\\s*\\/+\\s*thought\\s*\\|?>|<\\|end_of_thought\\|?>|<\\|thought_end\\|?>|\\[\\/think(?:ing)?\\]|\\[\\/reasoning\\]|\\[THINKING_END\\]';
-  const closePattern = customClose ? escapeRegExp(customClose) + '|' + defaultClose : defaultClose;
 
   const cleanOpenRegex = new RegExp(`^(?:${openPattern})\\s*`, 'gi');
   const cleanCloseRegex = new RegExp(`^(?:${closePattern})\\s*`, 'gi');
@@ -1095,9 +1165,7 @@ export function createThinkingBlockHTML(thinkingText, isActive, isGLM = false, t
     return '';
   }
 
-  const escapeRegExp = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const defaultOpen = '<\\|?\\s*channel\\s*\\|?>?\\s*thought|<\\|?\\s*think(?:ing)?\\s*\\|?>|<\\|?\\s*thought\\s*\\|?>|<\\|?\\s*reasoning\\s*\\|?>|\\[THINK(?:ING)?\\]|\\[REASONING\\]';
-  const openPattern = settings.reasoning_tag_open ? escapeRegExp(settings.reasoning_tag_open) + '|' + defaultOpen : defaultOpen;
+  const { openPattern } = buildThinkingPatterns(settings.reasoning_tag_open);
   const cleanOpenRegex = new RegExp(`^(?:${openPattern})\\s*`, 'gi');
 
   let cleanThinking = (thinkingText || '').replace(cleanOpenRegex, '').trim();
@@ -1740,7 +1808,12 @@ export function wrapWordsInSpans(htmlString, useNewAnimation = false, revealedWo
         lower.includes('inline-suggestion-buttons-row') ||
         lower.includes('genai-breathing-spacer') ||
         lower.includes('live-preview-container') ||
-        lower.includes('continuation-option-btn')
+        lower.includes('continuation-option-btn') ||
+        lower.includes('genai-code-block') ||
+        lower.includes('genai-table-container') ||
+        lower.includes('genai-math-block') ||
+        lower.includes('genai-math-inline') ||
+        lower.includes('genai-task-checkbox')
       );
 
       if (!inSkipBlock && !isClosing && isSkipContainer && tagName) {
