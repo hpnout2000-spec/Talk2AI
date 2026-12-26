@@ -20,6 +20,34 @@ async function invokeTauri(cmd, args = {}) {
   throw new Error('Not running in Tauri environment');
 }
 
+function normalizeTags(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    const clean = String(item || '').trim();
+    const key = clean.toLowerCase();
+    if (clean && !seen.has(key)) {
+      seen.add(key);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function normalizeCharacterRecord(c) {
+  return {
+    ...c,
+    creator_notes: c.creator_notes || c.authors_note || c.author_notes || c.comment || '',
+    post_history_instructions: c.post_history_instructions || c.post_history_instruction || '',
+    last_chat_at: c.last_chat_at || c.created_at || new Date().toISOString(),
+    is_favorite: Boolean(c.is_favorite),
+    is_pinned: Boolean(c.is_pinned),
+    is_archived: Boolean(c.is_archived),
+    tags: normalizeTags(c.tags),
+  };
+}
+
 export const characterStore = {
   async load() {
     let parsedTauri = [];
@@ -29,12 +57,7 @@ export const characterStore = {
     try {
       const result = await invokeTauri('load_characters');
       if (result) {
-        parsedTauri = JSON.parse(result).map(c => ({
-          ...c,
-          creator_notes: c.creator_notes || c.authors_note || c.author_notes || c.comment || '',
-          post_history_instructions: c.post_history_instructions || c.post_history_instruction || '',
-          last_chat_at: c.last_chat_at || c.created_at || new Date().toISOString()
-        }));
+        parsedTauri = JSON.parse(result).map(normalizeCharacterRecord);
       }
     } catch (e) {
       console.warn('Tauri load characters failed:', e);
@@ -44,12 +67,7 @@ export const characterStore = {
     try {
       const saved = localStorage.getItem('llmchat_characters');
       if (saved) {
-        parsedLocal = JSON.parse(saved).map(c => ({
-          ...c,
-          creator_notes: c.creator_notes || c.authors_note || c.author_notes || c.comment || '',
-          post_history_instructions: c.post_history_instructions || c.post_history_instruction || '',
-          last_chat_at: c.last_chat_at || c.created_at || new Date().toISOString()
-        }));
+        parsedLocal = JSON.parse(saved).map(normalizeCharacterRecord);
       }
     } catch (e) {
       console.warn('LocalStorage load characters failed:', e);
@@ -72,17 +90,19 @@ export const characterStore = {
           new Date(localChar.last_chat_at || 0).getTime()
         );
         if (tauriTime >= localTime) {
-          mergedMap.set(c.id, {
+          mergedMap.set(c.id, normalizeCharacterRecord({
             ...c,
             creator_notes: c.creator_notes || localChar.creator_notes || '',
-            post_history_instructions: c.post_history_instructions || localChar.post_history_instructions || ''
-          });
+            post_history_instructions: c.post_history_instructions || localChar.post_history_instructions || '',
+            tags: c.tags?.length ? c.tags : (localChar.tags || []),
+          }));
         } else {
-          mergedMap.set(c.id, {
+          mergedMap.set(c.id, normalizeCharacterRecord({
             ...localChar,
             creator_notes: localChar.creator_notes || c.creator_notes || '',
-            post_history_instructions: localChar.post_history_instructions || c.post_history_instructions || ''
-          });
+            post_history_instructions: localChar.post_history_instructions || c.post_history_instructions || '',
+            tags: localChar.tags?.length ? localChar.tags : (c.tags || []),
+          }));
         }
       } else {
         mergedMap.set(c.id, c);
@@ -132,6 +152,10 @@ export const characterStore = {
       last_chat_at: merged.last_chat_at || merged.created_at || new Date().toISOString(),
       message_examples: merged.message_examples || '',
       creator_notes: merged.creator_notes || '',
+      is_favorite: Boolean(merged.is_favorite),
+      is_pinned: Boolean(merged.is_pinned),
+      is_archived: Boolean(merged.is_archived),
+      tags: normalizeTags(merged.tags),
     };
 
     if (isNew) {
@@ -172,6 +196,71 @@ export const characterStore = {
         console.warn('Tauri updateLastChat failed:', e);
       }
     }
+  },
+
+  async updateFields(id, patch = {}) {
+    const existing = characters.find(c => c.id === id);
+    if (!existing) return null;
+    const updated = {
+      ...existing,
+      ...patch,
+      id: existing.id,
+      tags: patch.tags !== undefined ? normalizeTags(patch.tags) : normalizeTags(existing.tags),
+      is_favorite: patch.is_favorite !== undefined ? Boolean(patch.is_favorite) : Boolean(existing.is_favorite),
+      is_pinned: patch.is_pinned !== undefined ? Boolean(patch.is_pinned) : Boolean(existing.is_pinned),
+      is_archived: patch.is_archived !== undefined ? Boolean(patch.is_archived) : Boolean(existing.is_archived),
+      updated_at: new Date().toISOString(),
+    };
+    const idx = characters.findIndex(c => c.id === id);
+    if (idx >= 0) characters[idx] = updated;
+
+    try {
+      localStorage.setItem('llmchat_characters', JSON.stringify(characters));
+    } catch (e) {}
+
+    try {
+      await invokeTauri('save_character', { data: JSON.stringify(updated) });
+    } catch (e) {
+      console.warn('Tauri updateFields character failed:', e);
+    }
+
+    return updated;
+  },
+
+  async duplicate(id) {
+    const orig = characters.find(c => c.id === id);
+    if (!orig) return null;
+    const now = new Date().toISOString();
+    const copyName = `${orig.name || 'Character'} (Copy)`;
+    const clone = {
+      ...orig,
+      id: generateId(),
+      name: copyName,
+      alternate_greetings: Array.isArray(orig.alternate_greetings) ? [...orig.alternate_greetings] : [],
+      tags: normalizeTags(orig.tags),
+      is_pinned: false,
+      is_archived: false,
+      created_at: now,
+      updated_at: now,
+      last_chat_at: now,
+    };
+    return await this.save(clone);
+  },
+
+  getAllTags(includeArchived = false) {
+    const map = new Map();
+    for (const c of this.getAll()) {
+      if (!includeArchived && c.is_archived) continue;
+      for (const t of normalizeTags(c.tags)) {
+        const key = t.toLowerCase();
+        if (!map.has(key)) {
+          map.set(key, { tag: t, count: 1 });
+        } else {
+          map.get(key).count += 1;
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
   },
 
   async delete(id) {

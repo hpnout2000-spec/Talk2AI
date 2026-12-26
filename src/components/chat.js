@@ -43,6 +43,12 @@ import { parseMessageExamples } from '../utils/message-examples-parser.js';
 import { replaceCharUserMacros } from '../utils/text-completion-formatter.js';
 import { resolveJailbreakPrefill } from '../utils/jailbreak.js';
 import {
+  captureMessageLaunch,
+  launchMessageFromInput,
+  waitForNextPaint,
+  settleAllMessageFlights,
+} from '../utils/message-launch.js';
+import {
   getChatSlashCommands,
   parseChatSlashCommands,
   injectBtwReminderIntoUserMessage,
@@ -2011,14 +2017,24 @@ export function initChat() {
 
     if (window.ResizeObserver) {
       if (dock) {
+        let dockRaf = null;
         const dockRo = new ResizeObserver(() => {
-          updateChatDockLayout(true);
+          if (dockRaf) cancelAnimationFrame(dockRaf);
+          dockRaf = requestAnimationFrame(() => {
+            dockRaf = null;
+            updateChatDockLayout(true);
+          });
         });
         dockRo.observe(dock);
       }
       if (featuresInner) {
+        let featuresRaf = null;
         const featuresRo = new ResizeObserver(() => {
-          updateFeaturesPodWidth();
+          if (featuresRaf) cancelAnimationFrame(featuresRaf);
+          featuresRaf = requestAnimationFrame(() => {
+            featuresRaf = null;
+            updateFeaturesPodWidth();
+          });
         });
         featuresRo.observe(featuresInner);
       }
@@ -2301,7 +2317,7 @@ function renderInputSettings() {
 
 // ─── Start New Chat ─────────────────────────────────────────────────
 
-export function startNewChat(character = null) {
+export function startNewChat(character = null, greetingIndex = 0) {
   const char = character || appState.currentCharacter;
   if (!char) return;
 
@@ -2317,17 +2333,26 @@ export function startNewChat(character = null) {
     if (window.syncLorebookIndicators) window.syncLorebookIndicators();
   }
 
-  // Show first message if character has one
-  if (char.first_message) {
+  // Show selected greeting (0 = primary first_message, 1+ = alternate_greetings[idx - 1])
+  const altGreetings = Array.isArray(char.alternate_greetings) ? char.alternate_greetings : [];
+  let content = '';
+  let resolvedIdx = 0;
+
+  if (greetingIndex > 0 && altGreetings[greetingIndex - 1]) {
+    content = altGreetings[greetingIndex - 1];
+    resolvedIdx = greetingIndex;
+  } else if (char.first_message) {
+    content = char.first_message;
+    resolvedIdx = 0;
+  } else if (altGreetings.length > 0) {
+    const safeAlt = Math.max(0, Math.min((greetingIndex || 1) - 1, altGreetings.length - 1));
+    content = altGreetings[safeAlt];
+    resolvedIdx = safeAlt + 1;
+  }
+
+  if (content) {
     const userName = resolveChatUserName(session);
-
-    // Support random first message if multiple are available
-    let content = char.first_message;
-    let greetingIdx = 0;
-
-    // In SillyTavern, users usually want to start with the primary one, 
-    // but some apps randomize. We'll start with index 0 (primary).
-    session.selected_greeting_index = 0;
+    session.selected_greeting_index = resolvedIdx;
 
     let processedContent = replaceCharUserMacros(content, char.name, userName);
 
@@ -2427,7 +2452,7 @@ export function loadChat(session) {
 
 // ─── Select Character ───────────────────────────────────────────────
 
-export async function selectCharacter(character, sessionId = null) {
+export async function selectCharacter(character, sessionId = null, options = null) {
   if (!character) {
     clearPendingDiceRoll();
     appState.currentCharacter = null;
@@ -2529,7 +2554,7 @@ export async function selectCharacter(character, sessionId = null) {
 
     const sessions = chatStore.getSessions(charId);
     if (sessionId === 'NEW') {
-      startNewChat(character);
+      startNewChat(character, options?.greetingIndex || 0);
     } else if (sessionId) {
       const session = sessions.find(s => s.id === sessionId);
       if (session) {
@@ -2617,6 +2642,7 @@ async function performStreamingTranslation(contentEl, textToTranslate, targetLan
 }
 
 // ─── Send Message ───────────────────────────────────────────────────
+let isPreparingChatSend = false;
 
 async function sendMessage() {
   const parsedInput = parseChatSlashCommands(messageInput.value.trim());
@@ -2624,6 +2650,7 @@ async function sendMessage() {
   const isBtw = parsedInput.isBtw;
   const jailbreakOverride = parsedInput.jailbreakOverride;
 
+  if (isPreparingChatSend) return;
   if (appState.isGenerating) {
     if (!appState.abortController) {
       console.warn('[Chat] Recovered from stale isGenerating state');
@@ -2707,6 +2734,17 @@ async function sendMessage() {
     ...(diceRollToAttach ? { dice_roll: diceRollToAttach } : {}),
   };
 
+  // Capture exact input text coordinates BEFORE clearing input or collapsing the dock
+  const launchSnapshot = captureMessageLaunch(messageInput, {
+    slotEl: document.getElementById('chat-pod-input'),
+    scrollContainer: messagesContainer,
+  });
+
+  // Clear input immediately on Frame 0 so text hands off smoothly to the flying bubble
+  messageInput.value = '';
+  autoResizeTextarea(messageInput);
+  updateChatDockLayout();
+
   if (!isBtw) {
     collapseTrailingBtwElements(messagesContainer, {
       btwSelector: '.message.btw-message',
@@ -2716,7 +2754,7 @@ async function sendMessage() {
     });
   }
 
-  // Add user message
+  // Add user message & mount immediately on Frame 0 (zero blocking storage I/O before paint!)
   const userMsg = chatStore.addMessage(
     'user',
     content,
@@ -2724,20 +2762,48 @@ async function sendMessage() {
     session,
     Object.keys(userExtraMeta).length > 0 ? userExtraMeta : null
   );
-  if (!isBtw) {
-    characterStore.updateLastChat(character.id);
-    window.dispatchEvent(new CustomEvent('character-list-updated'));
-  }
-  const userMsgElement = appendMessage(userMsg, false, character);
+  const userMsgElement = appendMessage(userMsg, false, character, {
+    skipEnterAnim: !!launchSnapshot,
+    skipAutoScroll: !!(launchSnapshot && launchSnapshot.wasScrolledUp),
+  });
   const userContentEl = userMsgElement.querySelector('.message-text');
 
-  // Immediate save to prevent loss if app is closed before AI response
-  await chatStore.saveSession(session);
+  let flightHandle = null;
+  if (launchSnapshot && userMsgElement) {
+    flightHandle = launchMessageFromInput(launchSnapshot, userMsgElement, {
+      bubbleSelector: '.message-content',
+      textSelector: '.message-text',
+      scrollContainer: messagesContainer,
+      useRisingArc: true,
+    });
+  }
 
-  // Clear input
-  messageInput.value = '';
-  autoResizeTextarea(messageInput);
-  updateChatDockLayout();
+  const sendSessionId = session.id;
+
+  // Wait for the text-to-bubble flight to land cleanly BEFORE heavy persistence & local LLM generation
+  isPreparingChatSend = true;
+  try {
+    if (flightHandle) {
+      await flightHandle.settled;
+    } else {
+      await waitForNextPaint();
+    }
+  } finally {
+    isPreparingChatSend = false;
+  }
+
+  // Persist session & update character sidebar asynchronously after landing
+  setTimeout(() => {
+    if (!isBtw) {
+      characterStore.updateLastChat(character.id);
+      window.dispatchEvent(new CustomEvent('character-list-updated'));
+    }
+    chatStore.saveSession(session);
+  }, 0);
+
+  if (appState.currentChat?.id !== sendSessionId) {
+    return;
+  }
 
   // If outgoing translation is enabled, translate first
   if (settings.translate_user_messages) {
@@ -4287,6 +4353,7 @@ function stopGeneration() {
 // ─── DOM Helpers ────────────────────────────────────────────────────
 
 function clearMessages() {
+  settleAllMessageFlights();
   userHasScrolledUp = false;
   cancelPendingChatScroll();
   messagesContainer.innerHTML = '';
@@ -4912,7 +4979,7 @@ async function switchMessageSwipe(msg, msgEl, direction) {
   updateContextIndicator();
 }
 
-function appendMessage(msg, isStreaming = false, character = null) {
+function appendMessage(msg, isStreaming = false, character = null, { skipEnterAnim = false, skipAutoScroll = false } = {}) {
   const settings = settingsStore.get();
   // Remove empty state if present
   const empty = messagesContainer.querySelector('.empty-state');
@@ -4920,14 +4987,16 @@ function appendMessage(msg, isStreaming = false, character = null) {
 
   const isBtw = !!msg.isBtw;
   const el = document.createElement('div');
-  el.className = `message ${msg.role} message-enter${isBtw ? ' btw-message' : ''}`;
+  el.className = `message ${msg.role}${skipEnterAnim ? '' : ' message-enter'}${isBtw ? ' btw-message' : ''}`;
   el.dataset.messageId = msg.id;
   if (isBtw && !msg.btw_turn_id) {
     el.dataset.btwManual = '1';
   }
-  const clearEnterClass = () => el.classList.remove('message-enter');
-  el.addEventListener('animationend', clearEnterClass, { once: true });
-  setTimeout(clearEnterClass, 420);
+  if (!skipEnterAnim) {
+    const clearEnterClass = () => el.classList.remove('message-enter');
+    el.addEventListener('animationend', clearEnterClass, { once: true });
+    setTimeout(clearEnterClass, 420);
+  }
 
   const isUser = msg.role === 'user';
   // Use passed character or fallback to global (not ideal but safe for non-leaking cases)
@@ -5043,7 +5112,9 @@ function appendMessage(msg, isStreaming = false, character = null) {
 
   updateRegenerateVisibility();
   updateContinueVisibility();
-  scrollToBottom(true);
+  if (!skipAutoScroll) {
+    scrollToBottom(true);
+  }
 
   // Render length limit notice if stopped by length and is latest
   if (!isBtw && !isUser && msg.finish_reason === 'length') {

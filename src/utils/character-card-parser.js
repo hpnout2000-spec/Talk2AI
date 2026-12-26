@@ -304,6 +304,7 @@ export function normalizeCharacterCard(rawObj) {
     first_message,
     alternate_greetings,
     message_examples,
+    tags,
     image_tags,
     creator_notes,
     character_book,
@@ -542,7 +543,9 @@ export function buildSillyTavernV3Payload(characterData, lorebook = null) {
       system_prompt: characterData.system_prompt || '',
       post_history_instructions: characterData.post_history_instructions || '',
       alternate_greetings: characterData.alternate_greetings || [],
-      tags: characterData.image_tags ? characterData.image_tags.split(',').map(s => s.trim()).filter(Boolean) : [],
+      tags: Array.isArray(characterData.tags) && characterData.tags.length
+        ? characterData.tags
+        : (characterData.image_tags ? characterData.image_tags.split(',').map(s => s.trim()).filter(Boolean) : []),
       creator: characterData.creator || 'VibeChatting',
       character_version: '1.0',
       extensions: {},
@@ -585,7 +588,9 @@ export function buildSillyTavernV2Payload(characterData, lorebook = null) {
       system_prompt: characterData.system_prompt || '',
       post_history_instructions: characterData.post_history_instructions || '',
       alternate_greetings: characterData.alternate_greetings || [],
-      tags: characterData.image_tags ? characterData.image_tags.split(',').map(s => s.trim()).filter(Boolean) : [],
+      tags: Array.isArray(characterData.tags) && characterData.tags.length
+        ? characterData.tags
+        : (characterData.image_tags ? characterData.image_tags.split(',').map(s => s.trim()).filter(Boolean) : []),
       creator: characterData.creator || 'VibeChatting',
       character_version: '1.0',
       extensions: {}

@@ -371,11 +371,31 @@ body.genai-fullscreen .genai-chat-menu-morph.open {
   width: 284px;
 }
 
-/* Uniform glass blur across expanded morph card (matches Character Chat morphs) */
-.genai-chat-menu-morph.open .cloud-progressive-blur .c-layer {
+/* Single-pass GPU glass blur across expanded/closing morph card (eliminates 6x blur overdraw during morph) */
+.genai-chat-menu-morph.open .cloud-progressive-blur::before,
+.genai-chat-menu-morph.is-closing .cloud-progressive-blur::before,
+.genai-chat-menu-morph.open .cloud-progressive-blur .c-layer:not(.c-layer--5),
+.genai-chat-menu-morph.is-closing .cloud-progressive-blur .c-layer:not(.c-layer--5) {
+  display: none;
+}
+
+.genai-chat-menu-morph.open .cloud-progressive-blur .c-layer--5,
+.genai-chat-menu-morph.is-closing .cloud-progressive-blur .c-layer--5 {
   inset: 0 !important;
   mask-image: none !important;
   -webkit-mask-image: none !important;
+  --c-blur: 24px;
+}
+
+/* Snappier height response while holding predictive press-peek */
+.genai-chat-menu-morph.is-peeking-recent,
+.genai-chat-menu-morph.is-peeking-main {
+  transition:
+    width 0.36s cubic-bezier(0.25, 1, 0.35, 1),
+    height 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 0.36s cubic-bezier(0.25, 1, 0.35, 1),
+    background-color 0.24s ease,
+    box-shadow 0.3s ease;
 }
 
 .genai-menu-morph-trigger {
@@ -446,8 +466,30 @@ body.genai-fullscreen .genai-chat-menu-morph.open {
   display: flex;
   align-items: flex-start;
   width: 484px;
-  transform: translateX(0);
-  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.32s cubic-bezier(0.16, 1, 0.3, 1);
+  backface-visibility: hidden;
+}
+
+.genai-chat-menu-morph.open .genai-chat-menu-slider {
+  will-change: transform;
+}
+
+.genai-chat-menu-morph.is-peeking-recent .genai-chat-menu-slider,
+.genai-chat-menu-morph.is-peeking-main .genai-chat-menu-slider {
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.genai-chat-menu-morph.is-peeking-recent .genai-chat-menu-slider {
+  transform: translate3d(-11%, 0, 0);
+}
+
+.genai-chat-menu-morph[data-active-page="recent"] .genai-chat-menu-slider {
+  transform: translate3d(-50%, 0, 0);
+}
+
+.genai-chat-menu-morph[data-active-page="recent"].is-peeking-main .genai-chat-menu-slider {
+  transform: translate3d(-39%, 0, 0);
 }
 
 body.genai-fullscreen .genai-chat-menu-slider {
@@ -460,6 +502,67 @@ body.genai-fullscreen .genai-chat-menu-slider {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
+  contain: layout style;
+  transition: opacity 0.22s ease;
+}
+
+.genai-menu-page-recent {
+  position: relative;
+}
+
+.genai-chat-menu-morph[data-active-page="main"] .genai-menu-page-main {
+  opacity: 1;
+}
+
+.genai-chat-menu-morph[data-active-page="main"] .genai-menu-page-recent {
+  opacity: 0.45;
+}
+
+.genai-chat-menu-morph.is-peeking-recent .genai-menu-page-main {
+  opacity: 0.78;
+}
+
+.genai-chat-menu-morph.is-peeking-recent .genai-menu-page-recent {
+  opacity: 0.92;
+  pointer-events: none;
+  box-shadow: -12px 0 24px rgba(0, 0, 0, 0.34);
+}
+
+.genai-chat-menu-morph[data-active-page="recent"] .genai-menu-page-main {
+  opacity: 0.45;
+}
+
+.genai-chat-menu-morph[data-active-page="recent"] .genai-menu-page-recent {
+  opacity: 1;
+  box-shadow: none;
+}
+
+.genai-chat-menu-morph.is-peeking-main .genai-menu-page-recent {
+  opacity: 0.78;
+}
+
+.genai-chat-menu-morph.is-peeking-main .genai-menu-page-main {
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+/* Tactile press feedback during predictive peek */
+.genai-chat-menu-morph.is-peeking-recent #btn-genai-recent-chats {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.genai-chat-menu-morph.is-peeking-recent #btn-genai-recent-chats .genai-menu-item-chevron {
+  transform: translateX(4px);
+  color: var(--text-primary);
+}
+
+.genai-chat-menu-morph.is-peeking-main #btn-genai-recent-back {
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+
+.genai-chat-menu-morph.is-peeking-main #btn-genai-recent-back svg {
+  transform: translateX(-3px);
 }
 
 body.genai-fullscreen .genai-menu-page {
@@ -616,6 +719,10 @@ body.genai-fullscreen .genai-menu-page {
   transition: background-color 0.16s ease, color 0.16s ease;
 }
 
+.genai-menu-back-btn svg {
+  transition: transform 0.18s ease;
+}
+
 .genai-menu-back-btn:hover {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
@@ -629,6 +736,7 @@ body.genai-fullscreen .genai-menu-page {
   flex-direction: column;
   gap: 3px;
   box-sizing: border-box;
+  contain: layout style;
 }
 
 .genai-recent-chats-list::-webkit-scrollbar {
@@ -1369,6 +1477,8 @@ body.genai-fullscreen .genai-fullscreen-placeholder {
   cursor: pointer;
   transition: background-color 0.16s ease, border-color 0.16s ease;
   border: 1px solid transparent;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 52px;
 }
 
 .genai-chat-item:hover {

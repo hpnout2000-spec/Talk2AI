@@ -38,6 +38,12 @@ import {
 } from '../utils/slash-commands.js';
 import { attachSlashCommandMenu } from '../utils/slash-command-menu.js';
 import { toolRegistry, normalizeToolCall, WRENCH_SVG, DONE_TEXT_STYLE } from '../services/genai-tools/index.js';
+import {
+  captureMessageLaunch,
+  launchMessageFromInput,
+  waitForNextPaint,
+  settleAllMessageFlights,
+} from '../utils/message-launch.js';
 async function invokeTauri(cmd, args = {}) {
   if (localSyncService.isClientMode) {
     if (cmd === 'save_genai_history') {
@@ -3485,19 +3491,71 @@ window.updateGenAIContextIndicator = updateGenAIContextIndicator;
 
 // ─── Morphing Chat Menu Helpers ──────────────────────────────────────
 let genaiMenuCloseResetTimer = null;
+let cachedGenaiMenuHeights = null;
+let lastRecentChatsSignature = null;
+let activePredictivePeekCleanup = null;
+let ignoreNextMenuOutsideClick = false;
+let genaiMenuWarmupRaf = null;
 
-function syncGenaiChatMenuHeight(page = 'main') {
-  const morph = document.getElementById('genai-chat-menu-morph');
+function cancelActivePredictivePeek(silent = false) {
+  if (typeof activePredictivePeekCleanup === 'function') {
+    const cleanup = activePredictivePeekCleanup;
+    activePredictivePeekCleanup = null;
+    cleanup(silent);
+  }
+}
+
+function measureGenaiMenuHeights(force = false) {
+  const isFullscreen = document.body.classList.contains('genai-fullscreen');
+  if (!force && cachedGenaiMenuHeights && cachedGenaiMenuHeights.isFullscreen === isFullscreen) {
+    return cachedGenaiMenuHeights;
+  }
+
   const mainEl = document.getElementById('genai-chat-menu-main');
   const recentEl = document.getElementById('genai-chat-menu-recent');
+  if (!mainEl) return null;
+
+  const mainH = Math.max(120, mainEl.scrollHeight || 200);
+  const recentH = recentEl ? Math.min(372, Math.max(120, recentEl.scrollHeight || mainH)) : mainH;
+
+  cachedGenaiMenuHeights = { main: mainH, recent: recentH, isFullscreen };
+  return cachedGenaiMenuHeights;
+}
+
+function syncGenaiChatMenuHeight(page = 'main', { force = false } = {}) {
+  const morph = document.getElementById('genai-chat-menu-morph');
   if (!morph || !morph.classList.contains('open')) return;
 
-  if (page === 'recent' && recentEl) {
-    const h = Math.min(372, Math.max(120, recentEl.scrollHeight));
-    morph.style.height = `${h}px`;
-  } else if (mainEl) {
-    morph.style.height = `${mainEl.scrollHeight}px`;
-  }
+  const heights = measureGenaiMenuHeights(force);
+  if (!heights) return;
+
+  morph.style.height = `${page === 'recent' ? heights.recent : heights.main}px`;
+}
+
+function setGenaiChatMenuPeekHeight(direction) {
+  const morph = document.getElementById('genai-chat-menu-morph');
+  if (!morph || !morph.classList.contains('open')) return;
+
+  const heights = measureGenaiMenuHeights(false);
+  if (!heights) return;
+
+  const progress = 0.24;
+  const targetH = direction === 'to-recent'
+    ? Math.round(heights.main + (heights.recent - heights.main) * progress)
+    : Math.round(heights.recent + (heights.main - heights.recent) * progress);
+
+  morph.style.height = `${targetH}px`;
+}
+
+function commitGenaiChatMenuPage(page = 'main') {
+  const morph = document.getElementById('genai-chat-menu-morph');
+  const slider = document.getElementById('genai-chat-menu-slider');
+  if (!morph) return;
+
+  morph.classList.remove('is-peeking-recent', 'is-peeking-main');
+  if (slider && slider.style.transform) slider.style.transform = '';
+  morph.dataset.activePage = page;
+  syncGenaiChatMenuHeight(page);
 }
 
 function openGenaiChatMenu() {
@@ -3507,16 +3565,33 @@ function openGenaiChatMenu() {
   const mainEl = document.getElementById('genai-chat-menu-main');
   if (!morph || !popover || !slider || !mainEl) return;
 
+  cancelActivePredictivePeek(true);
+
   if (genaiMenuCloseResetTimer) {
     clearTimeout(genaiMenuCloseResetTimer);
     genaiMenuCloseResetTimer = null;
   }
+  if (genaiMenuWarmupRaf) {
+    cancelAnimationFrame(genaiMenuWarmupRaf);
+    genaiMenuWarmupRaf = null;
+  }
 
   popover.classList.remove('hidden');
-  slider.style.transform = 'translateX(0)';
+  if (slider.style.transform) slider.style.transform = '';
+  morph.classList.remove('is-closing', 'is-peeking-recent', 'is-peeking-main');
   morph.dataset.activePage = 'main';
   morph.classList.add('open');
-  morph.style.height = `${mainEl.scrollHeight}px`;
+
+  const heights = measureGenaiMenuHeights(false);
+  morph.style.height = `${heights ? heights.main : mainEl.scrollHeight}px`;
+
+  // Pre-warm recent chats list & measure target height right after open frame so press-peek has 0ms lag
+  genaiMenuWarmupRaf = requestAnimationFrame(() => {
+    genaiMenuWarmupRaf = null;
+    if (!morph.classList.contains('open')) return;
+    const changed = renderRecentChatsList();
+    measureGenaiMenuHeights(changed);
+  });
 }
 
 function closeGenaiChatMenu() {
@@ -3525,15 +3600,24 @@ function closeGenaiChatMenu() {
   const slider = document.getElementById('genai-chat-menu-slider');
   if (!morph) return;
 
-  morph.classList.remove('open');
+  cancelActivePredictivePeek(true);
+  if (genaiMenuWarmupRaf) {
+    cancelAnimationFrame(genaiMenuWarmupRaf);
+    genaiMenuWarmupRaf = null;
+  }
+
+  morph.classList.add('is-closing');
+  morph.classList.remove('open', 'is-peeking-recent', 'is-peeking-main');
   morph.style.height = '44px';
   if (popover) popover.classList.add('hidden');
 
   if (genaiMenuCloseResetTimer) clearTimeout(genaiMenuCloseResetTimer);
   genaiMenuCloseResetTimer = setTimeout(() => {
     if (!morph.classList.contains('open')) {
+      morph.classList.remove('is-closing');
       morph.style.height = '';
-      if (slider) slider.style.transform = 'translateX(0)';
+      morph.dataset.activePage = 'main';
+      if (slider && slider.style.transform) slider.style.transform = '';
     }
     genaiMenuCloseResetTimer = null;
   }, 360);
@@ -3664,15 +3748,25 @@ function initGenAIGlassDock() {
   updateGenAIDockLayout(true);
 
   if (typeof ResizeObserver !== 'undefined') {
+    let dockRaf = null;
     const dockRo = new ResizeObserver(() => {
-      updateGenAIFeaturesPodWidth();
-      updateGenAIDockLayout(true);
+      if (dockRaf) cancelAnimationFrame(dockRaf);
+      dockRaf = requestAnimationFrame(() => {
+        dockRaf = null;
+        updateGenAIFeaturesPodWidth();
+        updateGenAIDockLayout(true);
+      });
     });
     dockRo.observe(dock);
 
     if (featuresInner) {
+      let innerRaf = null;
       const innerRo = new ResizeObserver(() => {
-        updateGenAIFeaturesPodWidth();
+        if (innerRaf) cancelAnimationFrame(innerRaf);
+        innerRaf = requestAnimationFrame(() => {
+          innerRaf = null;
+          updateGenAIFeaturesPodWidth();
+        });
       });
       innerRo.observe(featuresInner);
     }
@@ -3681,6 +3775,7 @@ function initGenAIGlassDock() {
 
 function renderMessages() {
   if (!messagesEl) return;
+  settleAllMessageFlights();
   messagesEl.innerHTML = '';
 
   if (genaiHistory.length === 0) {
@@ -4612,19 +4707,21 @@ function populateGenaiActionsCloud(el, entry) {
   });
 }
 
-function appendMsgEl(entry) {
+function appendMsgEl(entry, { skipEnterAnim = false } = {}) {
   if (entry.role === 'system') return;
   if (entry.isHidden) return;
   const isUser = entry.role === 'user';
   const isBtw = !!entry.isBtw;
   const el = document.createElement('div');
-  el.className = `genai-msg genai-msg-enter ${isUser ? 'genai-user' : 'genai-assistant'}${isBtw ? ' genai-btw-msg' : ''}`;
+  el.className = `genai-msg${skipEnterAnim ? '' : ' genai-msg-enter'} ${isUser ? 'genai-user' : 'genai-assistant'}${isBtw ? ' genai-btw-msg' : ''}`;
   if (isBtw && !entry.btw_turn_id) {
     el.dataset.btwManual = '1';
   }
-  const clearEnterClass = () => el.classList.remove('genai-msg-enter');
-  el.addEventListener('animationend', clearEnterClass, { once: true });
-  setTimeout(clearEnterClass, 380);
+  if (!skipEnterAnim) {
+    const clearEnterClass = () => el.classList.remove('genai-msg-enter');
+    el.addEventListener('animationend', clearEnterClass, { once: true });
+    setTimeout(clearEnterClass, 380);
+  }
   
   if (entry.isPendingFlight) {
     el.classList.add('pending-flight');
@@ -4652,7 +4749,7 @@ function appendMsgEl(entry) {
 
   const bubbleEl = el.querySelector('.genai-msg-bubble');
   if (isUser) {
-    renderGenaiUserBubble(entry, bubbleEl, { animateResize: true });
+    renderGenaiUserBubble(entry, bubbleEl, { animateResize: false });
   } else {
     if (!entry.content && !entry.thinking) {
       const settings = settingsStore.get() || {};
@@ -5257,7 +5354,7 @@ function injectActiveChatSystemNoticeIfNeeded() {
       chat_character_id: currentChar.id,
       timestamp: new Date().toISOString()
     });
-    saveHistory();
+    saveHistory({ defer: true });
   } else if (lastNotice.chat_character_id !== currentChar.id) {
     const noticeContent = `User changed chat to ${currentChar.name}.`;
     genaiHistory.push({
@@ -5266,7 +5363,7 @@ function injectActiveChatSystemNoticeIfNeeded() {
       chat_character_id: currentChar.id,
       timestamp: new Date().toISOString()
     });
-    saveHistory();
+    saveHistory({ defer: true });
   }
 }
 
@@ -7210,7 +7307,71 @@ function loadCreatorState() {
 }
 
 // ─── History persistence ─────────────────────────────────────────────
-function saveHistory() {
+let _deferredHistorySaveTimer = null;
+let _deferredHistorySaveIdle = null;
+let _hasPendingDeferredHistorySave = false;
+
+function _cancelDeferredHistorySave() {
+  if (_deferredHistorySaveTimer !== null) {
+    clearTimeout(_deferredHistorySaveTimer);
+    _deferredHistorySaveTimer = null;
+  }
+  if (_deferredHistorySaveIdle !== null && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(_deferredHistorySaveIdle);
+    _deferredHistorySaveIdle = null;
+  }
+}
+
+function _flushGenaiHistoryPersistence() {
+  _cancelDeferredHistorySave();
+  _hasPendingDeferredHistorySave = false;
+  if (!isHistoryLoaded) return;
+  try {
+    const toSave = genaiHistory.filter(e => e.role !== 'system');
+    // Serialize genaiSessions ONCE and reuse for both localStorage and Tauri IPC
+    // (avoids double-stringifying multi-MB sessions + base64 images on the main thread).
+    const sessionsJson = JSON.stringify(genaiSessions);
+
+    try {
+      localStorage.setItem(SESSIONS_STORAGE_KEY, sessionsJson);
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+      localStorage.setItem('vibechat_genai_active_session_id', currentGenaiSessionId);
+    } catch (e) {
+      console.warn('LocalStorage save failed in saveHistory', e);
+    }
+
+    if (window.__TAURI_INTERNALS__) {
+      const payloadJson = `{"active_session_id":${JSON.stringify(currentGenaiSessionId)},"sessions":${sessionsJson}}`;
+      invokeTauri('save_genai_history', { data: payloadJson }).catch(e => {
+        console.error('Failed to save GenAI history via Tauri:', e);
+      });
+    }
+
+    if (!isGenerating && currentGenaiSessionId && window.scheduleSmartContextAutoUpdate) {
+      const activeSess = genaiSessions.find(s => String(s.id) === String(currentGenaiSessionId));
+      if (!activeSess || !activeSess.smart_context_disabled) {
+        window.scheduleSmartContextAutoUpdate(currentGenaiSessionId);
+      }
+    }
+  } catch (e) {
+    console.error('Unexpected error in _flushGenaiHistoryPersistence:', e);
+  }
+}
+
+if (typeof window !== 'undefined' && !window._genaiUnloadSaveBound) {
+  window._genaiUnloadSaveBound = true;
+  const flushOnUnload = () => {
+    if (_hasPendingDeferredHistorySave) {
+      _flushGenaiHistoryPersistence();
+    }
+  };
+  window.addEventListener('beforeunload', flushOnUnload);
+  window.addEventListener('pagehide', flushOnUnload);
+}
+
+function saveHistory(options = {}) {
+  const defer = !!(options && options.defer);
+  const delayMs = Number.isFinite(options?.delayMs) ? options.delayMs : 60;
   if (!isHistoryLoaded) {
     console.warn('saveHistory called before history was loaded; ignoring to prevent data overwrite.');
     return;
@@ -7253,31 +7414,27 @@ function saveHistory() {
       }
     }
 
-    try {
-      localStorage.setItem(SESSIONS_STORAGE_KEY, JSON.stringify(genaiSessions));
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
-      localStorage.setItem('vibechat_genai_active_session_id', currentGenaiSessionId);
-    } catch (e) {
-      console.warn('LocalStorage save failed in saveHistory', e);
-    }
-
-    if (window.__TAURI_INTERNALS__) {
-      const payload = {
-        active_session_id: currentGenaiSessionId,
-        sessions: genaiSessions
-      };
-      invokeTauri('save_genai_history', { data: JSON.stringify(payload) }).catch(e => {
-        console.error('Failed to save GenAI history via Tauri:', e);
-      });
-    }
-
-    if (!isGenerating && currentGenaiSessionId && window.scheduleSmartContextAutoUpdate) {
-      const activeSess = genaiSessions.find(s => String(s.id) === String(currentGenaiSessionId));
-      if (!activeSess || !activeSess.smart_context_disabled) {
-        window.scheduleSmartContextAutoUpdate(currentGenaiSessionId);
-      }
-    }
     updateGenAIHeaderTitle();
+
+    if (defer) {
+      _hasPendingDeferredHistorySave = true;
+      _cancelDeferredHistorySave();
+      // Let the send frame paint and the launch animation finish before serializing
+      _deferredHistorySaveTimer = setTimeout(() => {
+        _deferredHistorySaveTimer = null;
+        if (typeof requestIdleCallback === 'function') {
+          _deferredHistorySaveIdle = requestIdleCallback(() => {
+            _deferredHistorySaveIdle = null;
+            _flushGenaiHistoryPersistence();
+          }, { timeout: 220 });
+        } else {
+          _flushGenaiHistoryPersistence();
+        }
+      }, delayMs);
+      return;
+    }
+
+    _flushGenaiHistoryPersistence();
   } catch (e) {
     console.error('Unexpected error in saveHistory:', e);
   }
@@ -7591,13 +7748,102 @@ function deleteGenaiChat(id, e) {
   }
 }
 
-function renderRecentChatsList() {
+function bindRecentChatsDelegatedEvents(listEl) {
+  if (!listEl || listEl.dataset.delegatedBound === '1') return;
+  listEl.dataset.delegatedBound = '1';
+
+  listEl.addEventListener('click', async (e) => {
+    const pinBtn = e.target.closest('.btn-pin-chat');
+    if (pinBtn) {
+      togglePinGenaiChat(pinBtn.dataset.id, e);
+      return;
+    }
+
+    const delBtn = e.target.closest('.btn-delete-chat');
+    if (delBtn) {
+      deleteGenaiChat(delBtn.dataset.id, e);
+      return;
+    }
+
+    const scBtn = e.target.closest('.btn-toggle-sc');
+    if (scBtn) {
+      e.stopPropagation();
+      const id = scBtn.dataset.id;
+      const session = genaiSessions.find(s => String(s.id) === String(id));
+      if (session) {
+        const hasSummary = session.summary && session.summary.trim().length > 0;
+        const isCurrentlyIncluded = hasSummary && !session.smart_context_disabled;
+        if (isCurrentlyIncluded) {
+          session.summary = '';
+          session.summary_chunks = [];
+          session.smart_context_disabled = true;
+          await genaiEmbeddingsStore.removeSession(session.id).catch(console.error);
+          saveHistory();
+          renderRecentChatsList(true);
+          if (window.renderSmartContextChats) {
+            window.renderSmartContextChats();
+          }
+          if (window.showToast) window.showToast('Chat removed from Smart Context', 'info');
+        } else {
+          session.smart_context_disabled = false;
+          if (window.showToast) window.showToast('Generating Smart Context summary...', 'info');
+          if (window.updateSessionSummary) {
+            await window.updateSessionSummary(session);
+          }
+          renderRecentChatsList(true);
+        }
+      }
+      return;
+    }
+
+    const itemEl = e.target.closest('.genai-chat-item');
+    if (itemEl) {
+      switchGenaiChat(itemEl.dataset.id);
+      closeGenaiChatMenu();
+    }
+  });
+
+  listEl.addEventListener('contextmenu', (e) => {
+    const itemEl = e.target.closest('.genai-chat-item');
+    if (!itemEl) return;
+    e.preventDefault();
+    if (window.__TAURI_INTERNALS__) {
+      window.__TAURI_INTERNALS__.invoke('show_chat_context_menu', { chatId: itemEl.dataset.id }).catch(err => {
+        console.error("Failed to show context menu:", err);
+      });
+    }
+  });
+}
+
+function getRecentChatsSignature() {
+  const minuteBucket = Math.floor(Date.now() / 60000);
+  const activeId = String(currentGenaiSessionId || '');
+  let sig = `${activeId}|${minuteBucket}|${genaiSessions.length}`;
+  for (let i = 0; i < genaiSessions.length; i++) {
+    const s = genaiSessions[i];
+    const hasSummary = (s.summary && s.summary.trim().length > 0 && !s.smart_context_disabled) ? 1 : 0;
+    const isBranched = (s.is_branched || s.branched_from || (s.title && s.title.startsWith('Branched • '))) ? 1 : 0;
+    sig += `;${s.id}:${s.pinned ? 1 : 0}:${hasSummary}:${isBranched}:${s.updated_at || s.created_at || ''}:${s.title || ''}`;
+  }
+  return sig;
+}
+
+function renderRecentChatsList(force = false) {
   const listEl = document.getElementById('genai-recent-chats-list');
-  if (!listEl) return;
+  if (!listEl) return false;
+
+  bindRecentChatsDelegatedEvents(listEl);
+
+  const signature = getRecentChatsSignature();
+  if (!force && signature === lastRecentChatsSignature && listEl.children.length > 0) {
+    return false;
+  }
 
   if (genaiSessions.length === 0) {
     listEl.innerHTML = `<div style="padding: 12px; color: var(--text-tertiary); text-align: center; font-size: var(--text-sm);">No recent chats</div>`;
-    return;
+    lastRecentChatsSignature = signature;
+    cachedGenaiMenuHeights = null;
+    return true;
   }
 
   const pinned = genaiSessions.filter(s => s.pinned).sort((a, b) => {
@@ -7624,62 +7870,9 @@ function renderRecentChatsList() {
   }
 
   listEl.innerHTML = html;
-
-  // Bind events
-  listEl.querySelectorAll('.genai-chat-item').forEach(el => {
-    el.addEventListener('click', (e) => {
-      // ignore if pin/delete/toggle-sc button clicked
-      if (e.target.closest('.btn-pin-chat') || e.target.closest('.btn-delete-chat') || e.target.closest('.btn-toggle-sc')) return;
-      switchGenaiChat(el.dataset.id);
-      closeGenaiChatMenu();
-    });
-
-    el.addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      if (window.__TAURI_INTERNALS__) {
-        window.__TAURI_INTERNALS__.invoke('show_chat_context_menu', { chatId: el.dataset.id }).catch(err => {
-          console.error("Failed to show context menu:", err);
-        });
-      }
-    });
-  });
-  listEl.querySelectorAll('.btn-pin-chat').forEach(el => {
-    el.addEventListener('click', (e) => togglePinGenaiChat(el.dataset.id, e));
-  });
-  listEl.querySelectorAll('.btn-delete-chat').forEach(el => {
-    el.addEventListener('click', (e) => deleteGenaiChat(el.dataset.id, e));
-  });
-  listEl.querySelectorAll('.btn-toggle-sc').forEach(el => {
-    el.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = el.dataset.id;
-      const session = genaiSessions.find(s => String(s.id) === String(id));
-      if (session) {
-        const hasSummary = session.summary && session.summary.trim().length > 0;
-        const isCurrentlyIncluded = hasSummary && !session.smart_context_disabled;
-        if (isCurrentlyIncluded) {
-          session.summary = '';
-          session.summary_chunks = [];
-          session.smart_context_disabled = true;
-          await genaiEmbeddingsStore.removeSession(session.id).catch(console.error);
-          saveHistory();
-          renderRecentChatsList();
-          if (window.renderSmartContextChats) {
-            window.renderSmartContextChats();
-          }
-          if (window.showToast) window.showToast('Chat removed from Smart Context', 'info');
-        } else {
-          session.smart_context_disabled = false;
-          if (window.showToast) window.showToast('Generating Smart Context summary...', 'info');
-          if (window.updateSessionSummary) {
-            // Trigger background summarization
-            await window.updateSessionSummary(session);
-          }
-          renderRecentChatsList();
-        }
-      }
-    });
-  });
+  lastRecentChatsSignature = signature;
+  cachedGenaiMenuHeights = null;
+  return true;
 }
 
 function renderChatRow(s) {
@@ -7967,11 +8160,14 @@ function initGenAIReplySelection() {
 }
 
 // ─── Send User Message ───────────────────────────────────────────────
+let isPreparingGenaiSend = false;
+
 async function sendUserMessage() {
   const parsedInput = parseChatSlashCommands(inputEl.value.trim());
   const rawText = parsedInput.text.trim();
   const isBtw = parsedInput.isBtw;
   const jailbreakOverride = parsedInput.jailbreakOverride;
+  if (isPreparingGenaiSend) return;
   if (isGenerating) {
     if (!abortController) {
       console.warn('[GenAI] Recovered from stale isGenerating state');
@@ -8043,6 +8239,14 @@ async function sendUserMessage() {
 
   const btwTurnId = isBtw ? resolveBtwTurnId(genaiHistory) : null;
 
+  // Capture exact input text coordinates BEFORE clearing input or collapsing the dock
+  const launchSnapshot = rawText
+    ? captureMessageLaunch(inputEl, {
+        slotEl: document.getElementById('genai-pod-input'),
+        scrollContainer: messagesEl,
+      })
+    : null;
+
   abortGenAIStarterIdeas();
   inputEl.value = '';
   updateGenAIDockLayout();
@@ -8075,39 +8279,75 @@ async function sendUserMessage() {
     updateGenAIImagePreviews();
   }
 
+  // Frame 0: mount user message & start flight immediately BEFORE any storage serialization or API prep!
   genaiHistory.push(userEntry);
-  saveHistory(); // Save immediately so it's not lost if user refreshes during AI response
-  appendMsgEl(userEntry);
-  scrollToBottom();
-
-  if (enabledImages.length > 0 && window.renderFetchedData) {
-    window.renderFetchedData();
-  }
-
-  const urlRegex = /(https?:\/\/[^\s]+)/gi;
-  const urls = [];
-  let match;
-  while ((match = urlRegex.exec(text)) !== null) {
-    urls.push(match[1]);
-  }
-
-  if (urls.length > 0) {
-    for (const url of urls) {
-      try {
-        const content = await invokeTauri('web_fetch', { url });
-        const fetchSystemEntry = { 
-          role: 'user', 
-          content: `[Auto Web Fetch Result for ${url}]\n${content}`,
-          timestamp: new Date().toISOString(),
-          isHidden: true,
-          ...(btwTurnId ? { isBtw: true, btw_turn_id: btwTurnId } : {})
-        };
-        genaiHistory.push(fetchSystemEntry);
-      } catch (err) {
-        console.error('Auto web fetch failed:', err);
-      }
+  const userMsgEl = appendMsgEl(userEntry, { skipEnterAnim: !!launchSnapshot });
+  let flightHandle = null;
+  if (launchSnapshot && userMsgEl) {
+    if (!launchSnapshot.wasScrolledUp) {
+      scrollToBottom(true);
     }
-    saveHistory();
+    flightHandle = launchMessageFromInput(launchSnapshot, userMsgEl, {
+      bubbleSelector: '.genai-msg-bubble',
+      scrollContainer: messagesEl,
+      useRisingArc: true,
+    });
+  } else {
+    scrollToBottom(true);
+  }
+
+  // Update in-memory session immediately and hold heavy serialization until after the flight lands
+  saveHistory({ defer: true, delayMs: flightHandle ? 520 : 60 });
+  const sendSessionId = currentGenaiSessionId;
+
+  isPreparingGenaiSend = true;
+  try {
+    // Wait for the text-to-bubble flight to land cleanly BEFORE starting local LLM generation / heavy I/O
+    if (flightHandle) {
+      await flightHandle.settled;
+    } else {
+      await waitForNextPaint();
+    }
+
+    if (currentGenaiSessionId !== sendSessionId) {
+      return;
+    }
+
+    if (enabledImages.length > 0 && window.renderFetchedData) {
+      window.renderFetchedData();
+    }
+
+    const urlRegex = /(https?:\/\/[^\s]+)/gi;
+    const urls = [];
+    let match;
+    while ((match = urlRegex.exec(text)) !== null) {
+      urls.push(match[1]);
+    }
+
+    if (urls.length > 0) {
+      for (const url of urls) {
+        try {
+          const content = await invokeTauri('web_fetch', { url });
+          const fetchSystemEntry = { 
+            role: 'user', 
+            content: `[Auto Web Fetch Result for ${url}]\n${content}`,
+            timestamp: new Date().toISOString(),
+            isHidden: true,
+            ...(btwTurnId ? { isBtw: true, btw_turn_id: btwTurnId } : {})
+          };
+          genaiHistory.push(fetchSystemEntry);
+        } catch (err) {
+          console.error('Auto web fetch failed:', err);
+        }
+      }
+      saveHistory({ defer: true });
+    }
+  } finally {
+    isPreparingGenaiSend = false;
+  }
+
+  if (currentGenaiSessionId !== sendSessionId) {
+    return;
   }
 
   await streamGenAI(null, null, null, jailbreakOverride, btwTurnId);
@@ -8115,7 +8355,7 @@ async function sendUserMessage() {
 
 // ─── Send Programmatic User Message ──────────────────────────────────
 async function sendProgrammaticUserMessage(text) {
-  if (!text || isGenerating) return;
+  if (!text || isGenerating || isPreparingGenaiSend) return;
 
   abortGenAIStarterIdeas();
   // Remove empty state
@@ -8136,9 +8376,16 @@ async function sendProgrammaticUserMessage(text) {
   });
   const userEntry = { role: 'user', content: finalText, timestamp: new Date().toISOString() };
   genaiHistory.push(userEntry);
-  saveHistory(); // Save immediately so it's not lost if user refreshes during AI response
   appendMsgEl(userEntry);
-  scrollToBottom();
+  scrollToBottom(true);
+  saveHistory({ defer: true });
+
+  isPreparingGenaiSend = true;
+  try {
+    await waitForNextPaint();
+  } finally {
+    isPreparingGenaiSend = false;
+  }
 
   await streamGenAI();
 }
@@ -8723,11 +8970,21 @@ export function initGenAIPanel() {
   });
 
   if (brushBtn) {
-    brushBtn.addEventListener('click', () => {
-      if (isGenerating) return;
+    brushBtn.addEventListener('click', async () => {
+      if (isGenerating || isPreparingGenaiSend) return;
       const text = inputEl.value.trim();
       const displayPrompt = text || "Генерация изображения";
-      
+
+      const launchSnapshot = text
+        ? captureMessageLaunch(inputEl, {
+            slotEl: document.getElementById('genai-pod-input'),
+            scrollContainer: messagesEl,
+          })
+        : null;
+
+      inputEl.value = '';
+      updateGenAIDockLayout();
+
       // Clean user entry for UI and history log
       collapseTrailingBtwElements(messagesEl, {
         btwSelector: '.genai-msg.genai-btw-msg',
@@ -8737,15 +8994,38 @@ export function initGenAIPanel() {
       });
       const userEntry = { role: 'user', content: displayPrompt, timestamp: new Date().toISOString() };
       genaiHistory.push(userEntry);
-      saveHistory();
 
-      // Update UI bubble
+      // Update UI bubble immediately on Frame 0
       messagesEl.querySelector('.genai-empty-state')?.remove();
-      appendMsgEl(userEntry);
-      scrollToBottom();
+      const userMsgEl = appendMsgEl(userEntry, { skipEnterAnim: !!launchSnapshot });
+      let flightHandle = null;
+      if (launchSnapshot && userMsgEl) {
+        if (!launchSnapshot.wasScrolledUp) {
+          scrollToBottom(true);
+        }
+        flightHandle = launchMessageFromInput(launchSnapshot, userMsgEl, {
+          bubbleSelector: '.genai-msg-bubble',
+          scrollContainer: messagesEl,
+          useRisingArc: true,
+        });
+      } else {
+        scrollToBottom(true);
+      }
+      saveHistory({ defer: true, delayMs: flightHandle ? 520 : 60 });
+      const sendSessionId = currentGenaiSessionId;
 
-      inputEl.value = '';
-      updateGenAIDockLayout();
+      isPreparingGenaiSend = true;
+      try {
+        if (flightHandle) {
+          await flightHandle.settled;
+        } else {
+          await waitForNextPaint();
+        }
+      } finally {
+        isPreparingGenaiSend = false;
+      }
+
+      if (currentGenaiSessionId !== sendSessionId) return;
 
       // Pass the strict generation restriction instruction under the hood
       const instruction = "CRITICAL DIRECTIVE: You are strictly forbidden from writing any conversational text, explanations, or responses in this reply. You MUST ONLY execute the `generate_image` tool function call immediately on the first line. Do not output any other characters.";
@@ -8846,6 +9126,7 @@ export function initGenAIPanel() {
     });
 
     document.addEventListener('click', (e) => {
+      if (ignoreNextMenuOutsideClick) return;
       if (chatMenuMorph.classList.contains('open') && !chatMenuMorph.contains(e.target)) {
         closeGenaiChatMenu();
       }
@@ -8871,22 +9152,151 @@ export function initGenAIPanel() {
     });
   }
 
-  if (btnRecentChats) {
-    btnRecentChats.addEventListener('click', () => {
-      renderRecentChatsList();
-      if (chatMenuMorph) chatMenuMorph.dataset.activePage = 'recent';
-      if (chatMenuSlider) chatMenuSlider.style.transform = 'translateX(-50%)';
-      syncGenaiChatMenuHeight('recent');
+  // ─── Predictive Press-Peek-Commit Navigation (Main <-> Recent Chats) ───
+  function attachPredictiveMenuSlide({ button, fromPage, toPage, peekClass, slideDir }) {
+    if (!button || !chatMenuMorph) return;
+
+    let suppressNextClick = false;
+    const peekDirection = toPage === 'recent' ? 'to-recent' : 'to-main';
+
+    // Pre-warm DOM & height measurements on hover so pointerdown executes in 0ms
+    button.addEventListener('pointerenter', () => {
+      if (!chatMenuMorph.classList.contains('open')) return;
+      if (toPage === 'recent') {
+        const changed = renderRecentChatsList();
+        measureGenaiMenuHeights(changed);
+      } else {
+        measureGenaiMenuHeights(false);
+      }
+    });
+
+    button.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (!chatMenuMorph.classList.contains('open')) return;
+      const activePage = chatMenuMorph.dataset.activePage || 'main';
+      if (activePage !== fromPage) return;
+
+      e.stopPropagation();
+      suppressNextClick = false;
+      cancelActivePredictivePeek(true);
+
+      // Ensure list & heights are ready (0ms cache hit when pre-warmed)
+      if (toPage === 'recent') {
+        const changed = renderRecentChatsList();
+        measureGenaiMenuHeights(changed);
+      } else {
+        measureGenaiMenuHeights(false);
+      }
+
+      // Snapshot hit zone BEFORE the slider moves the button out from under the cursor
+      const anchorRect = button.getBoundingClientRect();
+      const pointerId = e.pointerId;
+      const padLeft = slideDir < 0 ? 48 : 16;
+      const padRight = slideDir > 0 ? 48 : 16;
+      const padY = 12;
+
+      const isWithinCommitZone = (x, y) => (
+        x >= anchorRect.left - padLeft &&
+        x <= anchorRect.right + padRight &&
+        y >= anchorRect.top - padY &&
+        y <= anchorRect.bottom + padY
+      );
+
+      let isPeeking = true;
+      chatMenuMorph.classList.add(peekClass);
+      setGenaiChatMenuPeekHeight(peekDirection);
+
+      const finish = (shouldCommit, silent = false) => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerCancel);
+        window.removeEventListener('blur', onWindowBlur);
+        activePredictivePeekCleanup = null;
+
+        chatMenuMorph.classList.remove(peekClass);
+        if (silent) return;
+
+        // Suppress trailing native click & protect against outside-click close if user dragged off to cancel
+        suppressNextClick = true;
+        ignoreNextMenuOutsideClick = true;
+        setTimeout(() => {
+          suppressNextClick = false;
+          ignoreNextMenuOutsideClick = false;
+        }, 0);
+
+        if (shouldCommit) {
+          commitGenaiChatMenuPage(toPage);
+        } else {
+          syncGenaiChatMenuHeight(fromPage);
+        }
+      };
+
+      const onPointerMove = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        const inside = isWithinCommitZone(ev.clientX, ev.clientY);
+        if (inside !== isPeeking) {
+          isPeeking = inside;
+          if (isPeeking) {
+            chatMenuMorph.classList.add(peekClass);
+            setGenaiChatMenuPeekHeight(peekDirection);
+          } else {
+            chatMenuMorph.classList.remove(peekClass);
+            syncGenaiChatMenuHeight(fromPage);
+          }
+        }
+      };
+
+      const onPointerUp = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        finish(isWithinCommitZone(ev.clientX, ev.clientY), false);
+      };
+
+      const onPointerCancel = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        finish(false, false);
+      };
+
+      const onWindowBlur = () => {
+        finish(false, false);
+      };
+
+      activePredictivePeekCleanup = (silent) => finish(false, silent);
+      window.addEventListener('pointermove', onPointerMove, { passive: true });
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerCancel);
+      window.addEventListener('blur', onWindowBlur);
+    });
+
+    // Keyboard accessibility (Enter / Space) & fallback click
+    button.addEventListener('click', () => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        return;
+      }
+      if (!chatMenuMorph.classList.contains('open')) return;
+      if (toPage === 'recent') {
+        const changed = renderRecentChatsList();
+        measureGenaiMenuHeights(changed);
+      }
+      commitGenaiChatMenuPage(toPage);
     });
   }
 
-  if (btnRecentBack) {
-    btnRecentBack.addEventListener('click', () => {
-      if (chatMenuMorph) chatMenuMorph.dataset.activePage = 'main';
-      if (chatMenuSlider) chatMenuSlider.style.transform = 'translateX(0)';
-      syncGenaiChatMenuHeight('main');
-    });
-  }
+  attachPredictiveMenuSlide({
+    button: btnRecentChats,
+    fromPage: 'main',
+    toPage: 'recent',
+    peekClass: 'is-peeking-recent',
+    slideDir: -1,
+  });
+
+  attachPredictiveMenuSlide({
+    button: btnRecentBack,
+    fromPage: 'recent',
+    toPage: 'main',
+    peekClass: 'is-peeking-main',
+    slideDir: 1,
+  });
 
   closeBtn?.addEventListener('click', () => {
     closeGenaiChatMenu();

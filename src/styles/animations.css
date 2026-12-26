@@ -766,3 +766,71 @@
     background-color: var(--accent-primary, #38bdf8);
   }
 }
+
+/* ─── OpenCode / Rune Message Launch Flight ─────────────────────── */
+
+.message-flight-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  pointer-events: none;
+  overflow: hidden;
+  contain: layout style;
+}
+
+.message-flight-scope {
+  display: contents;
+}
+
+.message-flight-carrier {
+  transition: none !important;
+  animation: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  pointer-events: none !important;
+  user-select: none !important;
+}
+
+/* Hold avatar & footer chrome invisible until the flying bubble lands (launch_gated) */
+.message.is-launch-airborne .message-avatar,
+.message.is-launch-airborne .message-meta,
+.genai-msg.is-launch-airborne .genai-msg-avatar,
+.genai-msg.is-launch-airborne .genai-msg-footer {
+  opacity: 0;
+  transition: none;
+}
+
+.message.is-launch-landed .message-avatar,
+.message.is-launch-landed .message-meta,
+.genai-msg.is-launch-landed .genai-msg-avatar,
+.genai-msg.is-launch-landed .genai-msg-footer {
+  opacity: 1;
+  transition: opacity 0.14s ease-out;
+}
+
+/* Geometric placeholder & caret clearance while launched text leaves the input box */
+.launch-placeholder-clear {
+  caret-color: transparent !important;
+}
+
+.launch-placeholder-clear::placeholder {
+  opacity: 0 !important;
+  transition: none !important;
+}
+
+.launch-placeholder-fading::placeholder {
+  opacity: 1;
+  transition: opacity 0.12s ease-out !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-flight-layer {
+    display: none !important;
+  }
+  .launch-placeholder-clear {
+    caret-color: auto !important;
+  }
+  .launch-placeholder-clear::placeholder {
+    opacity: 1 !important;
+  }
+}

@@ -296,6 +296,8 @@ body {
 .toggle-switch.tiny .toggle-slider::before {
   width: 14px;
   height: 14px;
+  left: 1px;
+  bottom: 1px;
 }
 
 .toggle-switch.tiny input:checked+.toggle-slider::before {
