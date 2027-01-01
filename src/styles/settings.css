@@ -61,141 +61,219 @@
   border-color: rgba(239, 68, 68, 0.3);
 }
 
-/* ─── Settings Menu Grid ─────────────────────────────────────────── */
+/* ─── Settings Menu Grid (Spatial Double-Blur Monochrome Tiles) ──── */
 
 .settings-cards-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: var(--space-4);
-  padding: var(--space-2);
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  padding: 0;
 }
 
 .settings-card {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-4);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
-  cursor: pointer;
-  transition: all var(--transition-base);
-  position: relative;
-  overflow: hidden;
-}
-
-.settings-card:hover {
-  background: var(--bg-hover);
-  border-color: var(--text-accent);
-  transform: translateY(-2px);
-  box-shadow: var(--shadow-md);
-}
-
-.settings-card:active {
-  transform: translateY(0);
-  background: var(--bg-active);
-}
-
-.settings-card .card-icon {
-  width: 44px;
-  height: 44px;
-  background: var(--bg-primary);
-  border-radius: var(--radius-md);
+  appearance: none;
+  -webkit-appearance: none;
+  font-family: var(--font-sans);
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-accent);
-  transition: all var(--transition-base);
-}
-
-.settings-card:hover .card-icon {
-  background: var(--text-accent);
-  color: var(--bg-primary);
-  transform: scale(1.1);
-}
-
-.settings-card .card-icon svg {
-  width: 22px;
-  height: 22px;
-}
-
-.settings-card .card-info {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.settings-card .card-title {
-  font-weight: 600;
+  text-align: center;
+  min-height: 64px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(22, 24, 31, 0.46);
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22),
+              inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: var(--text-primary);
-  font-size: var(--text-base);
+  font-size: 0.925rem;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  position: relative;
+  transition: background-color 0.18s ease,
+              border-color 0.18s ease,
+              color 0.18s ease,
+              transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              box-shadow 0.2s ease;
 }
 
-.settings-card .card-desc {
-  font-size: var(--text-xs);
-  color: var(--text-tertiary);
-  line-height: 1.4;
+.settings-card:hover {
+  background: rgba(38, 41, 52, 0.62);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+  transform: translateY(-1px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3),
+              inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
-/* ─── Modal Specific Adjustments & Float Bubble Style ───────────── */
+.settings-card:active {
+  transform: translateY(0) scale(0.975);
+  background: rgba(28, 30, 39, 0.56);
+}
 
+.settings-card:focus-visible {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.38);
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.14),
+              0 8px 24px rgba(0, 0, 0, 0.24);
+}
+
+/* ════════════════════════════════════════════════════════════════════
+   Spatial Double-Blur Modular Design — All Settings Windows
+   Matches Advanced Settings visual grammar (Layer 1 12px / Layer 2 42px)
+   ════════════════════════════════════════════════════════════════════ */
+
+/* CRITICAL: Disable .modal opacity `forwards` animation so Chromium does NOT create
+   a Backdrop Root that blocks backdrop-filter blur from seeing the chat behind.
+   Preserve :not(.ui-stacked) so stacked modals still fade/hide behind top modals. */
+#settings-panel:not(.closing):not(.ui-stacked),
+.settings-spatial-modal:not(.closing):not(.ui-stacked) {
+  animation: none !important;
+  opacity: 1 !important;
+  filter: none !important;
+  transform: none !important;
+}
+
+/* Keep backdrop tint constant across open & close (parent .modal.closing handles fade-out)
+   so closing never flashes darker back to base rgba(0, 0, 0, 0.6). */
+#settings-panel .modal-backdrop,
+.settings-spatial-modal .modal-backdrop {
+  animation: none !important;
+  opacity: 1 !important;
+  background: rgba(0, 0, 0, 0.22) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+#settings-panel.ui-stacked .modal-backdrop,
+.settings-spatial-modal.ui-stacked .modal-backdrop {
+  opacity: 0 !important;
+}
+
+@keyframes settingsSpatialOpen {
+  from {
+    transform: scale(0.965) translateY(10px);
+  }
+  to {
+    transform: scale(1) translateY(0);
+  }
+}
+
+/* Layer 1 Container: NO backdrop-filter, NO filter, NO opacity animation on the shell;
+   ::before renders Layer 1 so live chat blur works and inner floating/Layer 2 elements stay sharp. */
 #settings-panel .settings-menu-modal,
 body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal {
   position: relative;
-  overflow: hidden;
-  border-radius: 28px;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  gap: 0;
+  overflow: hidden !important;
+  border-radius: 28px !important;
   width: 90%;
-  max-width: 680px;
-  background: rgba(20, 20, 20, 0.9) !important;
-  backdrop-filter: blur(28px) !important;
-  -webkit-backdrop-filter: blur(28px) !important;
-  border: 1.5px solid rgba(255, 255, 255, 0.14) !important;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.15) !important;
-  will-change: height, max-width;
+  max-width: 620px;
+  max-height: 85vh;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+  transform: none;
+  will-change: auto !important;
+  border: none !important;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.55) !important;
+}
+
+.settings-spatial-modal .modal-content.settings-spatial-shell,
+body.advanced-animations-blur-enabled .settings-spatial-modal .modal-content.settings-spatial-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 14px;
+  gap: 12px;
+  border-radius: 28px !important;
+  width: 92vw;
+  max-height: 85vh;
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+  transform: none;
+  will-change: auto !important;
+  border: none !important;
+  box-shadow: none !important;
+  overflow: visible !important;
+}
+
+#settings-panel:not(.closing) .settings-menu-modal,
+.settings-spatial-modal:not(.closing) .modal-content.settings-spatial-shell {
+  animation: settingsSpatialOpen 0.28s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 #settings-panel .settings-menu-modal[data-active-view="storage"] {
   height: min(85vh, 760px);
 }
 
-/* Gradient fades top & bottom (neutral dark gray, no color saturation tint) */
+/* Layer 1: Outer frosted glass shell as sibling ::before (blur 12px on root & spatial modals) */
 #settings-panel .settings-menu-modal::before,
-body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::before {
+body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::before,
+.settings-spatial-modal .modal-content.settings-spatial-shell::before,
+body.advanced-animations-blur-enabled .settings-spatial-modal .modal-content.settings-spatial-shell::before {
   content: '' !important;
+  display: block !important;
   position: absolute !important;
-  top: 0 !important;
-  left: 0 !important;
-  right: 0 !important;
-  bottom: auto !important;
-  height: 80px !important;
-  background: linear-gradient(to bottom, rgba(20, 20, 20, 0.96) 0%, rgba(20, 20, 20, 0) 100%) !important;
+  inset: 0 !important;
+  z-index: 0 !important;
+  border-radius: inherit !important;
   pointer-events: none !important;
-  z-index: 10 !important;
+  background: rgba(14, 15, 20, 0.28) !important;
+  backdrop-filter: blur(12px) saturate(1.25) !important;
+  -webkit-backdrop-filter: blur(12px) saturate(1.25) !important;
   mask-image: none !important;
   -webkit-mask-image: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.55),
+              inset 0 1px 0 rgba(255, 255, 255, 0.1) !important;
+  transition: background-color 0.3s ease;
 }
 
+/* Slightly deeper frosted glass on full-bleed Settings subviews for crisp text legibility */
+#settings-panel .settings-menu-modal:not([data-active-view="root"])::before,
+body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal:not([data-active-view="root"])::before {
+  background: rgba(16, 18, 24, 0.48) !important;
+  backdrop-filter: blur(24px) saturate(1.3) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(1.3) !important;
+}
+
+/* Disable legacy solid dark gradient / frosted ::after layers */
 #settings-panel .settings-menu-modal::after,
-body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::after {
-  content: '' !important;
-  position: absolute !important;
-  bottom: 0 !important;
-  left: 0 !important;
-  right: 0 !important;
-  top: auto !important;
-  height: 65px !important;
-  background: linear-gradient(to top, rgba(20, 20, 20, 0.96) 0%, rgba(20, 20, 20, 0) 100%) !important;
-  pointer-events: none !important;
-  z-index: 10 !important;
-  mask-image: none !important;
-  -webkit-mask-image: none !important;
-  backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
+body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::after,
+.settings-spatial-modal .modal-content.settings-spatial-shell::after,
+body.advanced-animations-blur-enabled .settings-spatial-modal .modal-content.settings-spatial-shell::after {
+  content: none !important;
+  display: none !important;
 }
 
-/* Floating header without solid background */
+/* Elevate content & floating layers above Layer 1 (::before) */
+#settings-panel .settings-menu-modal > .modal-body {
+  position: relative;
+  z-index: 1;
+}
+
+.settings-spatial-modal .settings-spatial-shell > .modal-header,
+.settings-spatial-modal .settings-spatial-shell > .modal-body,
+.settings-spatial-modal .settings-spatial-shell > .modal-footer {
+  position: relative;
+  z-index: 1;
+}
+
+/* ─── #settings-panel: Floating Header Over Full-Window Content ──── */
+
 #settings-panel .settings-menu-modal > .modal-header {
   background: transparent !important;
   border: none !important;
@@ -220,23 +298,20 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   pointer-events: none;
 }
 
-/* ─── Apple Liquid Glass Floating Bubbles (Progressive Blur) ───────── */
-
-/* Common glass bubble container styles for header bubbles */
+/* Floating Liquid Glass Bubbles (Progressive Blur over scrolled content) */
 #settings-panel .settings-back-bubble,
 #settings-panel #btn-close-settings,
 #settings-panel .settings-menu-modal .modal-header h2 {
   position: relative;
   overflow: hidden;
   box-sizing: border-box;
-  background: rgba(255, 255, 255, 0.055) !important;
+  background: rgba(22, 24, 31, 0.34) !important;
   border: none !important;
   --glass-border-color: rgba(255, 255, 255, 0.2);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28) !important;
   color: var(--text-primary);
 }
 
-/* Elevation of internal icons/text above progressive blur layers */
 #settings-panel .settings-back-bubble > *:not(.cloud-progressive-blur),
 #settings-panel #btn-close-settings > *:not(.cloud-progressive-blur),
 #settings-panel .settings-menu-modal .modal-header h2 > *:not(.cloud-progressive-blur) {
@@ -244,7 +319,6 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   z-index: 1;
 }
 
-/* Title capsule bubble */
 #settings-panel .settings-menu-modal .modal-header h2 {
   pointer-events: auto;
   margin: 0;
@@ -253,10 +327,14 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
-  font-size: 1rem;
+  font-size: 0.96rem;
   font-weight: 600;
-  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.2s ease, width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  letter-spacing: -0.01em;
+  user-select: none;
   white-space: nowrap;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1),
+              border-color 0.2s ease,
+              width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 /* Title crossfade container */
@@ -270,14 +348,15 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 #settings-panel .settings-title-item {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
-  transition: opacity 0.3s cubic-bezier(0.22, 1, 0.36, 1), transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+  gap: 8px;
+  transition: opacity 0.26s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.26s cubic-bezier(0.22, 1, 0.36, 1);
   white-space: nowrap;
 }
 
 #settings-panel .settings-title-item:not(.active) {
   opacity: 0;
-  transform: translateY(8px) scale(0.92);
+  transform: translateY(6px) scale(0.95);
   pointer-events: none;
   position: absolute;
   left: 0;
@@ -310,7 +389,7 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
               transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
               margin-right 0.32s cubic-bezier(0.22, 1, 0.36, 1),
               visibility 0.32s,
-              background 0.2s ease,
+              background-color 0.2s ease,
               box-shadow 0.2s ease;
   cursor: pointer;
   color: var(--text-secondary);
@@ -330,7 +409,7 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   transform: scale(1) translateX(0);
   margin-right: 0;
   --glass-border-color: rgba(255, 255, 255, 0.2);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28) !important;
 }
 
 #settings-panel .settings-menu-modal.is-subview .settings-back-bubble > span {
@@ -338,7 +417,7 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 }
 
 #settings-panel .settings-back-bubble:hover {
-  background: rgba(255, 255, 255, 0.09) !important;
+  background: rgba(38, 41, 52, 0.5) !important;
   color: var(--text-primary);
   --glass-border-color: rgba(255, 255, 255, 0.34);
   box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
@@ -347,7 +426,7 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 
 #settings-panel .settings-back-bubble:active {
   transform: translateY(0) scale(0.96);
-  background: rgba(255, 255, 255, 0.03) !important;
+  background: rgba(22, 24, 31, 0.28) !important;
 }
 
 /* Close button bubble (×) */
@@ -363,11 +442,14 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   cursor: pointer;
   color: var(--text-secondary);
   flex-shrink: 0;
-  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 0.2s ease,
+              border-color 0.2s ease,
+              box-shadow 0.2s ease;
 }
 
 #settings-panel #btn-close-settings:hover {
-  background: rgba(255, 255, 255, 0.09) !important;
+  background: rgba(38, 41, 52, 0.5) !important;
   color: var(--text-primary);
   --glass-border-color: rgba(255, 255, 255, 0.34);
   box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
@@ -376,13 +458,18 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 
 #settings-panel #btn-close-settings:active {
   transform: translateY(0) scale(0.96);
-  background: rgba(255, 255, 255, 0.03) !important;
+  background: rgba(22, 24, 31, 0.28) !important;
 }
 
-/* Modal body padding */
+/* Full-window content body (scrolls smoothly beneath floating header & footer) */
 #settings-panel .settings-menu-modal > .modal-body {
   background: transparent !important;
-  padding: 78px 22px 28px 22px !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: none !important;
+  box-shadow: none !important;
+  will-change: auto;
+  padding: 78px 22px 26px 22px !important;
 }
 
 /* Storage view uses fixed viewport with internal list scrolling */
@@ -396,15 +483,12 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 /* Morph views */
 #settings-panel .settings-morph-view {
   display: none;
-  opacity: 0;
-  transform: scale(0.97);
-  transition: opacity 0.25s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 #settings-panel .settings-morph-view.active {
   display: block;
   opacity: 1;
-  transform: scale(1);
+  transform: none;
 }
 
 #settings-panel .settings-morph-view.is-flex-col.active {
@@ -427,41 +511,23 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   padding-bottom: 0;
 }
 
-/* Match storage inner scroll fade overlays to glass background */
+/* Subtle glass scroll fade overlays inside Storage view */
 #settings-panel #storage-scroll-overlay-top {
-  background: linear-gradient(to bottom, rgba(20, 20, 20, 0.92) 0%, transparent 100%) !important;
+  background: linear-gradient(to bottom, rgba(16, 18, 25, 0.55) 0%, transparent 100%) !important;
 }
 
 #settings-panel #storage-scroll-overlay-bottom {
-  background: linear-gradient(to top, rgba(20, 20, 20, 0.92) 0%, transparent 100%) !important;
+  background: linear-gradient(to top, rgba(16, 18, 25, 0.55) 0%, transparent 100%) !important;
 }
 
-/* Keep offline translation tooltip above top fade and header inside morph modal */
+/* Keep offline translation tooltip above header inside morph modal */
 #settings-panel .translation-manual-tooltip {
   z-index: 35;
   max-width: calc(100vw - 80px);
 }
 
-/* Polish native select inputs inside float settings */
-#settings-panel .settings-morph-view select {
-  background: rgba(255, 255, 255, 0.05) !important;
-  border: 1px solid rgba(255, 255, 255, 0.14) !important;
-  border-radius: 12px !important;
-  color: var(--text-primary) !important;
-  transition: border-color 0.2s ease, background 0.2s ease;
-}
+/* ─── #settings-panel: Floating Bottom Action Bars Over Content ──── */
 
-#settings-panel .settings-morph-view select:focus {
-  border-color: var(--text-accent) !important;
-  background: rgba(255, 255, 255, 0.08) !important;
-}
-
-#settings-panel .settings-morph-view select option {
-  background: #1a1b22;
-  color: var(--text-primary);
-}
-
-/* Floating bottom action bars (liquid glass chat-pod style) — keep opacity: 1 so backdrop-filter never drops */
 #settings-panel .settings-float-footer {
   position: absolute;
   bottom: 18px;
@@ -506,10 +572,10 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(255, 255, 255, 0.055) !important;
+  background: rgba(22, 24, 31, 0.34) !important;
   border: none !important;
   --glass-border-color: rgba(255, 255, 255, 0.18);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28) !important;
 }
 
 #settings-panel .settings-float-footer .btn-save-settings,
@@ -526,13 +592,14 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  font-family: var(--font-sans);
   font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary) !important;
-  background: rgba(255, 255, 255, 0.055) !important;
+  background: rgba(22, 24, 31, 0.34) !important;
   border: none !important;
-  --glass-border-color: rgba(255, 255, 255, 0.2);
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.3) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3) !important;
   cursor: pointer;
   user-select: none;
   white-space: nowrap;
@@ -550,15 +617,16 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 
 #settings-panel .settings-float-footer .btn-save-settings:hover,
 #settings-panel .settings-float-footer .settings-float-action-btn:hover:not(:disabled) {
-  --glass-border-color: rgba(255, 255, 255, 0.34);
-  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35) !important;
-  background: rgba(255, 255, 255, 0.09) !important;
+  --glass-border-color: rgba(255, 255, 255, 0.36);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36) !important;
+  background: rgba(38, 41, 52, 0.5) !important;
+  color: #ffffff !important;
 }
 
 #settings-panel .settings-float-footer .btn-save-settings:active,
 #settings-panel .settings-float-footer .settings-float-action-btn:active:not(:disabled) {
   transform: translateY(0) scale(0.97);
-  background: rgba(255, 255, 255, 0.03) !important;
+  background: rgba(22, 24, 31, 0.24) !important;
 }
 
 #settings-panel .settings-float-footer .settings-float-action-btn:disabled {
@@ -572,14 +640,14 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   background: rgba(239, 68, 68, 0.24) !important;
   --glass-border-color: rgba(248, 113, 113, 0.52);
   color: #fecaca !important;
-  box-shadow: 0 4px 20px rgba(239, 68, 68, 0.28) !important;
+  box-shadow: 0 6px 22px rgba(239, 68, 68, 0.28) !important;
 }
 
 #settings-panel .settings-float-footer .settings-float-danger-btn.is-danger:hover:not(:disabled) {
-  background: rgba(239, 68, 68, 0.34) !important;
+  background: rgba(239, 68, 68, 0.36) !important;
   --glass-border-color: rgba(248, 113, 113, 0.72);
   color: #ffffff !important;
-  box-shadow: 0 6px 24px rgba(239, 68, 68, 0.38) !important;
+  box-shadow: 0 8px 24px rgba(239, 68, 68, 0.38) !important;
 }
 
 #settings-panel .settings-float-footer .btn-save-settings > *:not(.cloud-progressive-blur),
@@ -589,19 +657,328 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   z-index: 1;
 }
 
-.settings-menu-modal .modal-body {
-  padding: var(--space-6);
-  background: var(--bg-secondary);
+/* ─── External Settings Modals (Spatial Double-Blur: Game Mode, CoWriter, Game) ── */
+
+.settings-spatial-modal .settings-spatial-shell > .modal-header {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.settings-spatial-modal .settings-spatial-shell .modal-header h2 {
+  margin: 0;
+  height: 42px;
+  padding: 0 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.96rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text-primary);
+  background: rgba(22, 24, 31, 0.46) !important;
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.settings-spatial-modal .settings-spatial-close {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  background: rgba(22, 24, 31, 0.46) !important;
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 0.2s ease,
+              border-color 0.2s ease,
+              color 0.2s ease;
+}
+
+.settings-spatial-modal .settings-spatial-close:hover {
+  background: rgba(38, 41, 52, 0.62) !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+  color: var(--text-primary);
+  transform: translateY(-1px) scale(1.04);
+}
+
+.settings-spatial-modal .settings-spatial-close:active {
+  transform: translateY(0) scale(0.96);
+}
+
+.settings-spatial-modal .settings-spatial-card {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  will-change: auto;
+  padding: 20px 22px !important;
+  border-radius: 20px;
+  background: rgba(22, 24, 31, 0.46) !important;
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* ─── Calm Monochrome Form Controls inside Settings Modals ──────── */
+
+#settings-panel .settings-morph-view input[type="text"],
+#settings-panel .settings-morph-view input[type="password"],
+#settings-panel .settings-morph-view input[type="number"],
+#settings-panel .settings-morph-view textarea,
+.settings-spatial-modal input[type="text"],
+.settings-spatial-modal input[type="password"],
+.settings-spatial-modal input[type="number"],
+.settings-spatial-modal textarea {
+  background: rgba(10, 11, 16, 0.36) !important;
+  border: 1px solid rgba(255, 255, 255, 0.1) !important;
+  border-radius: 10px !important;
+  color: var(--text-primary);
+  transition: border-color 0.18s ease, background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+#settings-panel .settings-morph-view input[type="text"]:focus,
+#settings-panel .settings-morph-view input[type="password"]:focus,
+#settings-panel .settings-morph-view input[type="number"]:focus,
+#settings-panel .settings-morph-view textarea:focus,
+.settings-spatial-modal input[type="text"]:focus,
+.settings-spatial-modal input[type="password"]:focus,
+.settings-spatial-modal input[type="number"]:focus,
+.settings-spatial-modal textarea:focus {
+  background: rgba(10, 11, 16, 0.5) !important;
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06) !important;
+}
+
+#settings-panel .settings-morph-view select,
+.settings-spatial-modal select {
+  background-color: rgba(10, 11, 16, 0.42) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  border-radius: 10px !important;
+  color: var(--text-primary) !important;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+#settings-panel .settings-morph-view select:focus,
+.settings-spatial-modal select:focus {
+  border-color: rgba(255, 255, 255, 0.28) !important;
+  background-color: rgba(10, 11, 16, 0.56) !important;
+}
+
+#settings-panel .settings-morph-view select option,
+.settings-spatial-modal select option {
+  background: #1a1b22;
+  color: var(--text-primary);
+}
+
+#settings-panel .vibe-dropdown-trigger,
+.settings-spatial-modal .vibe-dropdown-trigger,
+#settings-panel #btn-choose-model,
+#settings-panel .btn-test-conn,
+#settings-panel .btn-auto-context {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+
+#settings-panel .vibe-dropdown-trigger:hover,
+.settings-spatial-modal .vibe-dropdown-trigger:hover,
+#settings-panel #btn-choose-model:hover,
+#settings-panel .btn-test-conn:hover,
+#settings-panel .btn-auto-context:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+#settings-panel .settings-morph-view .btn-secondary:not(.btn-test-conn):not(.btn-auto-context),
+.settings-spatial-modal .settings-spatial-card .btn-secondary {
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-primary);
+}
+
+#settings-panel .settings-morph-view .btn-secondary:not(.btn-test-conn):not(.btn-auto-context):hover,
+.settings-spatial-modal .settings-spatial-card .btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #ffffff;
+}
+
+/* External Spatial Modal Footers */
+.settings-spatial-modal .settings-spatial-footer {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  display: flex !important;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.settings-spatial-modal .settings-spatial-pill-secondary {
+  height: 40px;
+  padding: 0 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--text-primary) !important;
+  background: rgba(22, 24, 31, 0.48) !important;
+  backdrop-filter: blur(42px) saturate(1.35) !important;
+  -webkit-backdrop-filter: blur(42px) saturate(1.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.24),
+              inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+  white-space: nowrap;
+  user-select: none;
+  box-sizing: border-box;
+  cursor: pointer;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 0.2s ease,
+              border-color 0.2s ease,
+              color 0.2s ease,
+              box-shadow 0.2s ease;
+}
+
+.settings-spatial-modal .settings-spatial-pill-secondary:hover:not(:disabled) {
+  background: rgba(40, 43, 54, 0.72) !important;
+  border-color: rgba(255, 255, 255, 0.24) !important;
+  color: #ffffff !important;
+  transform: translateY(-1px);
+}
+
+.settings-spatial-modal .settings-spatial-pill-secondary:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+}
+
+.settings-spatial-modal .settings-spatial-pill-primary {
+  width: auto !important;
+  height: 40px;
+  padding: 0 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: #14151a !important;
+  background: rgba(240, 242, 247, 0.92) !important;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.45) !important;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.3) !important;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+  box-sizing: border-box;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+              background-color 0.2s ease,
+              box-shadow 0.2s ease;
+}
+
+.settings-spatial-modal .settings-spatial-pill-primary:hover {
+  background: #ffffff !important;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.36) !important;
+  transform: translateY(-1px);
+}
+
+.settings-spatial-modal .settings-spatial-pill-primary:active {
+  transform: translateY(0) scale(0.97);
+}
+
+/* ─── Text Game Mode Settings (2-Column Spatial Layout, Advanced Settings Style) ── */
+
+#modal-settings-game .settings-game-spatial {
+  height: min(82vh, 700px);
+}
+
+#modal-settings-game .settings-game-spatial-body {
+  display: flex;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+  padding: 0 !important;
+  background: transparent !important;
+  overflow: visible !important;
+  will-change: auto;
+}
+
+#modal-settings-game .settings-game-presets-card {
+  width: 248px;
+  flex-shrink: 0;
+  flex: 0 0 248px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px !important;
+  min-height: 0;
+  overflow: hidden !important;
+}
+
+#modal-settings-game .settings-game-editor-card {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  padding: 20px 22px !important;
 }
 
 .btn-close-submodal {
   margin-left: auto;
 }
 
-/* Responsive adjustment */
-@media (max-width: 600px) {
+/* Responsive adjustments */
+@media (max-width: 580px) {
+  .settings-cards-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (max-width: 380px) {
   .settings-cards-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  #modal-settings-game .settings-game-spatial-body {
+    flex-direction: column;
+  }
+  #modal-settings-game .settings-game-presets-card {
+    width: 100%;
+    flex: 0 0 auto;
+    max-height: 180px;
   }
 }
 
@@ -627,16 +1004,16 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   justify-content: space-between;
   align-items: center;
   padding: 4px 8px;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-sm);
+  background: rgba(10, 11, 16, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 8px;
   transition: all var(--transition-fast);
   cursor: pointer;
 }
 
 .storage-legend-item:hover {
-  border-color: var(--text-accent);
-  background: var(--bg-hover);
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .storage-legend-item .legend-label {
@@ -674,9 +1051,9 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 
 .storage-tabs {
   display: flex;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
+  background: rgba(10, 11, 16, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
   padding: 3px;
   gap: 3px;
   user-select: none;
@@ -692,21 +1069,22 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
-  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  border-radius: 9px;
   cursor: pointer;
   transition: all var(--transition-base);
   white-space: nowrap;
 }
 
 .storage-tab:hover {
-  background: var(--bg-hover);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--text-primary);
 }
 
 .storage-tab.active {
-  background: var(--accent-primary-glow);
-  color: var(--text-accent);
-  border: 1px solid rgba(196, 181, 253, 0.25);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.18);
 }
 
 .storage-tab-count {
@@ -720,8 +1098,8 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 }
 
 .storage-tab.active .storage-tab-count {
-  background: var(--text-accent);
-  color: #1a1a24;
+  background: rgba(255, 255, 255, 0.88);
+  color: #14151a;
 }
 
 /* Toolbar & Quick Action Pills */
@@ -730,37 +1108,37 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   gap: var(--space-2);
   align-items: center;
   justify-content: space-between;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
+  background: rgba(12, 13, 18, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
   padding: 6px 10px;
   flex-wrap: wrap;
 }
 
 .storage-quick-pill {
-  background: var(--bg-primary);
-  border: 1px solid var(--border-light);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   color: var(--text-secondary);
   font-size: 11px;
   font-weight: 500;
   padding: 3px 8px;
   height: 28px;
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   cursor: pointer;
   transition: all var(--transition-fast);
   white-space: nowrap;
 }
 
 .storage-quick-pill:hover {
-  border-color: var(--text-accent);
+  border-color: rgba(255, 255, 255, 0.24);
   color: var(--text-primary);
-  background: var(--bg-hover);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .storage-quick-pill.active {
-  background: var(--accent-primary-glow);
-  border-color: var(--text-accent);
-  color: var(--text-accent);
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
 }
 
 /* Checklist Cards Grid */
@@ -781,9 +1159,9 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
   align-items: center;
   gap: 12px;
   padding: 8px 12px;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-lg);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 13px;
   cursor: pointer;
   transition: all var(--transition-base);
   animation: fadeIn 0.2s ease;
@@ -791,15 +1169,15 @@ body.advanced-animations-blur-enabled #settings-panel .settings-menu-modal::afte
 }
 
 .storage-item-card:hover {
-  background: var(--bg-hover);
-  border-color: rgba(196, 181, 253, 0.4);
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.2);
   transform: translateY(-1px);
-  box-shadow: var(--shadow-sm);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
 }
 
 .storage-item-card.selected {
-  border-color: var(--text-accent);
-  background: rgba(196, 181, 253, 0.05);
+  border-color: rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 /* Checkbox alignment & style */

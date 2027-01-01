@@ -129,6 +129,9 @@ export const LEGACY_ACTION_MAP = {
   edit_skill_line: { tool: 'skill_editor', action: 'edit_line' },
   add_skill_lines: { tool: 'skill_editor', action: 'add_lines' },
   set_skill_name: { tool: 'skill_editor', action: 'set_name' },
+  set_skill_document: { tool: 'skill_editor', action: 'set_document' },
+  replace_skill_range: { tool: 'skill_editor', action: 'replace_range' },
+  delete_skill_lines: { tool: 'skill_editor', action: 'delete_lines' },
 
   // Control
   silent: { tool: 'control', action: 'silent' },
@@ -482,7 +485,7 @@ class GenAIToolRegistry {
     const { isCharacterCreationMode, isSkillCreatorMode, settings = {} } = ctx;
     const lines = [];
 
-    if (isCharacterCreationMode || isSkillCreatorMode) {
+    if (isCharacterCreationMode) {
       lines.push('## Available Tools (Monolithic Mode)');
       lines.push('Call tools using one-line JSON: `{"tool":"<group>","action":"<op>",...params}`.');
       lines.push('IMPORTANT: In this editor mode, write monolithically — emit your JSON tool calls on their own lines and IMMEDIATELY continue writing your conversational text and further tool calls in the same response. Do NOT stop after a JSON block.');
@@ -495,6 +498,9 @@ class GenAIToolRegistry {
       lines.push('- **SILENT / ZERO PREAMBLE (`memory.recall`, `memory.save_context`)**: Output the JSON IMMEDIATELY as the very first character with ZERO words, intro, or status text before it.');
       lines.push('- **MANDATORY SHORT STATUS (1–5 words BEFORE JSON)**: For search, read, edit, switch, web, image, lorebook, group, game, and app tools, ALWAYS write a natural 1–5 word status note in the user\'s language right before the JSON explaining what you are about to do (e.g., "Searching characters...", "Updating Lena\'s description...", "Reading chat history...", "Searching the web..."). This short note auto-collapses into the UI timeline once done.');
       lines.push('- **OPTIONAL PREAMBLE (`memory.add_fact`, `memory.delete_fact`, `memory.list_facts`)**: Brief note optional.');
+      if (isSkillCreatorMode) {
+        lines.push('- **SKILL STUDIO (`skill_editor` — MONOLITHIC)**: You may emit one or more `skill_editor` JSON lines and IMMEDIATELY continue writing your reply in the same response without stopping. For any other tool (`chat`, `character`, `app`, `lorebook`, etc.), still STOP after the JSON line to receive the result.');
+      }
       if (settings.genai_faster_actions) {
         lines.push('- **FASTER ACTIONS ACTIVE**: For `image.generate`, `memory.add_fact`, `character.create`, `character.edit`, write your COMPLETE final response to the user FIRST and put the JSON tool call on the very last line (there will be no continuation turn).');
       }
@@ -563,6 +569,9 @@ class GenAIToolRegistry {
     ];
     if (settings.genai_faster_actions) {
       lines.push('- **FASTER ACTIONS ACTIVE**: For `image.generate`, `memory.add_fact`, `character.create`, `character.edit`, include your complete final response to the user alongside the tool call (there will be no follow-up turn).');
+    }
+    if (ctx.isSkillCreatorMode) {
+      lines.push('- **SKILL STUDIO ACTIVE (`skill_editor`)**: You can directly draft, rewrite, or surgically edit the open skill document via the native `skill_editor` tool alongside your normal tools.');
     }
     if (enabled.length > 0) {
       lines.push(`- Enabled tool groups: ${enabled.map(t => `\`${t.name}\``).join(', ')}.`);

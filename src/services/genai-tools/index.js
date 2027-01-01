@@ -7,6 +7,7 @@ import { characterTool } from './character-tool.js';
 import { chatTool } from './chat-tool.js';
 import { lorebookTool } from './lorebook-tool.js';
 import { memoryTool } from './memory-tool.js';
+import { knowledgeTool } from './knowledge-tool.js';
 import { groupTool, gameTool } from './group-game-tools.js';
 import {
   appTool,
@@ -23,6 +24,7 @@ toolRegistry.register(characterTool);
 toolRegistry.register(chatTool);
 toolRegistry.register(lorebookTool);
 toolRegistry.register(memoryTool);
+toolRegistry.register(knowledgeTool);
 toolRegistry.register(groupTool);
 toolRegistry.register(gameTool);
 toolRegistry.register(appTool);

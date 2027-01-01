@@ -142,6 +142,9 @@ export function initBookView() {
         const val = option.dataset.value;
         
         const updateData = { reasoning_effort: val };
+        if (settingsStore.get().selected_model_type === 'glimmer15') {
+          updateData.genai_reasoning_effort = val;
+        }
         if (val !== 'none') {
           updateData.previous_reasoning_effort = val;
         }
@@ -688,11 +691,14 @@ function updateReasoningUI() {
   if (!btnReasoning) return;
   const settings = settingsStore.get();
   let activeEffort = settings.reasoning_effort || 'none';
+  const isGlimmer15 = settings.selected_model_type === 'glimmer15';
   const isQwen4 = settings.selected_model_type === 'qwen4';
-  const qwenEnabled = !isQwen4 && !!settings.qwen35_thinking_support;
-  const gemmaStyleEnabled = !!(settings.gemma4_support && settings.change_gemma4_thinking_style);
+  const qwenEnabled = !isGlimmer15 && !isQwen4 && !!settings.qwen35_thinking_support;
+  const gemmaStyleEnabled = !isGlimmer15 && !isQwen4 && !!(settings.gemma4_support && settings.change_gemma4_thinking_style);
   const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
-  if (isQwen4) {
+  if (isGlimmer15) {
+    if (!['low', 'medium', 'high', 'xhigh'].includes(activeEffort)) activeEffort = 'xhigh';
+  } else if (isQwen4) {
     if (!['none', 'low', 'high', 'xhigh'].includes(activeEffort)) activeEffort = 'none';
   } else if (simplifiedEffort) {
     if (activeEffort !== 'none' && activeEffort !== 'medium' && activeEffort !== 'high') {
@@ -700,12 +706,12 @@ function updateReasoningUI() {
     }
   }
   
-  if (activeEffort === 'none') {
+  if (!isGlimmer15 && activeEffort === 'none') {
     btnReasoning.style.color = 'var(--text-secondary)';
     btnReasoning.title = 'Reasoning: Off';
   } else {
     btnReasoning.style.color = 'var(--text-accent)';
-    const displayVal = isQwen4
+    const displayVal = (isGlimmer15 || isQwen4)
       ? (activeEffort === 'xhigh' ? 'xHigh' : activeEffort.charAt(0).toUpperCase() + activeEffort.slice(1))
       : (simplifiedEffort ? (activeEffort === 'medium' ? 'Lite' : 'High') : activeEffort);
     btnReasoning.title = `Reasoning: ${displayVal}`;
@@ -714,7 +720,13 @@ function updateReasoningUI() {
   if (reasoningMenu) {
     reasoningMenu.querySelectorAll('.reasoning-option').forEach(option => {
       const val = option.dataset.value;
-      if (isQwen4) {
+      if (isGlimmer15) {
+        if (val === 'low') { option.textContent = 'Low'; option.style.display = ''; }
+        else if (val === 'medium') { option.textContent = 'Medium'; option.style.display = ''; }
+        else if (val === 'high') { option.textContent = 'High'; option.style.display = ''; }
+        else if (val === 'xhigh') { option.textContent = 'xHigh'; option.style.display = ''; }
+        else { option.style.display = 'none'; }
+      } else if (isQwen4) {
         if (val === 'none') { option.textContent = 'Off'; option.style.display = ''; }
         else if (val === 'low') { option.textContent = 'Low'; option.style.display = ''; }
         else if (val === 'high') { option.textContent = 'High'; option.style.display = ''; }
@@ -745,12 +757,24 @@ function updateReasoningUI() {
 async function toggleReasoningEffort() {
   const settings = settingsStore.get();
   const current = settings.reasoning_effort || 'none';
+  const isGlimmer15 = settings.selected_model_type === 'glimmer15';
   const isQwen4 = settings.selected_model_type === 'qwen4';
-  const qwenEnabled = !isQwen4 && !!settings.qwen35_thinking_support;
-  const gemmaStyleEnabled = !!(settings.gemma4_support && settings.change_gemma4_thinking_style);
+  const qwenEnabled = !isGlimmer15 && !isQwen4 && !!settings.qwen35_thinking_support;
+  const gemmaStyleEnabled = !isGlimmer15 && !isQwen4 && !!(settings.gemma4_support && settings.change_gemma4_thinking_style);
   const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
   
-  if (current !== 'none') {
+  if (isGlimmer15) {
+    const order = ['low', 'medium', 'high', 'xhigh'];
+    const idx = order.indexOf(current);
+    const next = order[(idx + 1) % order.length];
+    await settingsStore.save({
+      reasoning_effort: next,
+      genai_reasoning_effort: next,
+      previous_reasoning_effort: next
+    });
+    const displayVal = next === 'xhigh' ? 'xHigh' : next.charAt(0).toUpperCase() + next.slice(1);
+    showToast(`Reasoning effort set to ${displayVal}`, 'info');
+  } else if (current !== 'none') {
     await settingsStore.save({
       reasoning_effort: 'none',
       previous_reasoning_effort: current

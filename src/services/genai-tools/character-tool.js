@@ -260,7 +260,7 @@ export const characterTool = {
   name: 'character',
   label: 'Character',
   description: 'Search, inspect, create, surgically edit, or delete character cards. Always use `search` to find a character not listed in Recent Characters before calling `get`, `edit`, or `chat.switch`.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode,
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode,
   actions: {
     search: {
       summary: 'Search characters by keywords across name, description, personality, scenario, or tags. Leave `query` empty to list most recent characters.',

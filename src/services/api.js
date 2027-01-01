@@ -418,7 +418,7 @@ export const api = {
       let effort = options.reasoning_effort;
       if (effort === undefined) {
         if (isTool) {
-          effort = settings.global_tools_reasoning_effort || 'max';
+          effort = settings.global_tools_reasoning_effort || (settings.selected_model_type === 'glimmer15' ? 'xhigh' : 'max');
         } else if (isGenAI) {
           effort = settings.genai_reasoning_effort ?? settings.reasoning_effort ?? 'none';
         } else {
@@ -433,6 +433,12 @@ export const api = {
           effort = (isTool ? settings.global_tools_reasoning_effort : null) || 'max';
         } else if (effort === 'medium') {
           effort = 'high';
+        }
+      } else if (settings.selected_model_type === 'glimmer15') {
+        if (!effort || effort === 'none' || effort === 'minimal') {
+          effort = (isTool ? settings.global_tools_reasoning_effort : null) || 'xhigh';
+        } else if (effort === 'max') {
+          effort = 'xhigh';
         }
       } else if (settings.selected_model_type === 'qwen4') {
         if (!effort || effort === 'minimal' || effort === 'medium') {
@@ -761,6 +767,7 @@ export const api = {
       }
 
       const isGlm53 = settings.selected_model_type === 'glm53';
+      const isGlimmer15 = settings.selected_model_type === 'glimmer15';
       const isQwen4 = settings.selected_model_type === 'qwen4';
       const wireEffort = (isQwen4 && effort === 'none') ? 'off' : effort;
 
@@ -783,9 +790,13 @@ export const api = {
             delete body.chat_template_kwargs;
           }
         } else {
+          const alwaysThinking = isGlm53 || isGlimmer15;
+          const clearThinking = isGlm53
+            ? (settings.glm53_clear_thinking !== false)
+            : !(settings.preserve_thinking ?? settings.genai_preserve_thinking);
           body.chat_template_kwargs = {
-            enable_thinking: options.isContinuation ? false : (isGlm53 ? true : !!(effort && effort !== 'none')),
-            ...(isGlm53 ? { clear_thinking: options.isContinuation ? false : (settings.glm53_clear_thinking !== false) } : {})
+            enable_thinking: options.isContinuation ? false : (alwaysThinking ? true : !!(effort && effort !== 'none')),
+            ...(alwaysThinking ? { clear_thinking: options.isContinuation ? false : clearThinking } : {})
           };
         }
       }
@@ -1383,8 +1394,9 @@ Keep the summary under 300 words. Write only the summary itself in ${language}, 
 
     const settings = settingsStore.get();
     const isGlm53 = settings.selected_model_type === 'glm53';
+    const isGlimmer15 = settings.selected_model_type === 'glimmer15';
     const isQwen4 = settings.selected_model_type === 'qwen4';
-    const reasoningEffort = (isGlm53 || isQwen4) ? (settings.global_tools_reasoning_effort || (isQwen4 ? 'xhigh' : 'max')) : 'none';
+    const reasoningEffort = (isGlm53 || isGlimmer15 || isQwen4) ? (settings.global_tools_reasoning_effort || ((isQwen4 || isGlimmer15) ? 'xhigh' : 'max')) : 'none';
 
     try {
       const res = await this.chatCompletion(messages, {
@@ -1466,10 +1478,11 @@ Please write the summary of the conversation following all mandatory rules.`;
 
     const settings = settingsStore.get();
     const isGlm53 = settings.selected_model_type === 'glm53';
+    const isGlimmer15 = settings.selected_model_type === 'glimmer15';
     const isQwen4 = settings.selected_model_type === 'qwen4';
     let reasoningEffort = 'none';
-    if (isGlm53 || isQwen4) {
-      reasoningEffort = settings.global_tools_reasoning_effort || (isQwen4 ? 'xhigh' : 'max');
+    if (isGlm53 || isGlimmer15 || isQwen4) {
+      reasoningEffort = settings.global_tools_reasoning_effort || ((isQwen4 || isGlimmer15) ? 'xhigh' : 'max');
     } else if (enableThinking) {
       reasoningEffort = settings.global_tools_reasoning_effort || (settings.reasoning_effort && settings.reasoning_effort !== 'none' ? settings.reasoning_effort : 'medium');
     }
@@ -1947,8 +1960,9 @@ CRITICAL RULES:
 
     const settings = settingsStore.get();
     const isGlm53 = settings.selected_model_type === 'glm53';
+    const isGlimmer15 = settings.selected_model_type === 'glimmer15';
     const isQwen4 = settings.selected_model_type === 'qwen4';
-    const toolEffort = (isGlm53 || isQwen4) ? (settings.global_tools_reasoning_effort || (isQwen4 ? 'xhigh' : 'max')) : 'none';
+    const toolEffort = (isGlm53 || isGlimmer15 || isQwen4) ? (settings.global_tools_reasoning_effort || ((isQwen4 || isGlimmer15) ? 'xhigh' : 'max')) : 'none';
 
     try {
       const response = await this.chatCompletion([

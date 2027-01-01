@@ -12,7 +12,7 @@ export const memoryTool = {
   name: 'memory',
   label: 'Memory',
   description: 'Recall or save long-term Smart Context chat summaries and manage personal user facts.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode,
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode,
   actions: {
     recall: {
       summary: 'Search past conversations and summaries in Smart Context long-term memory. MUST emit with ZERO preamble words.',

@@ -30,7 +30,7 @@ export const chatTool = {
   name: 'chat',
   label: 'Chat',
   description: 'Manage character chat sessions and read or search dialogue history.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode,
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode,
   actions: {
     list: {
       summary: 'List all chat sessions for a character (defaults to active character).',

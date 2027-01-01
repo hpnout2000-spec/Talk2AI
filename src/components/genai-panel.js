@@ -44,6 +44,7 @@ import {
   waitForNextPaint,
   settleAllMessageFlights,
 } from '../utils/message-launch.js';
+import { animateLayoutTransition } from '../utils/text-reflow-flip.js';
 async function invokeTauri(cmd, args = {}) {
   if (localSyncService.isClientMode) {
     if (cmd === 'save_genai_history') {
@@ -69,6 +70,8 @@ let isHistoryLoaded = false;
 
 let isGenerating = false;
 let abortController = null;
+let activeRetryContext = null;
+let activeRewriteMenu = null;
 let vibeMode = null;     // {goal, iterations, maxIterations, aborted}
 
 // ─── Character Creation State ───────────────────────────────────────
@@ -531,49 +534,68 @@ MANDATORY BEHAVIORAL PROTOCOL:
 Remember: Record first, then ask! Write monolithically and continue dialogue. Always preserve details. You are GenAI Creator.
 `;
 
-const SKILL_CREATOR_SYSTEM_PROMPT = `You are GenAI Skill Editor — a specialized AI designed to help the user create, refine, and improve custom skill documents for the VibeChatting application.
+function buildSkillStudioPromptAddendum(useNativeTools) {
+  const toolInstruction = useNativeTools
+    ? `Use the native \`skill_editor\` tool directly (never print raw JSON tool blocks in chat text):
+- \`set_document\` (content, name?, format?): Write or rewrite the entire skill in one atomic call — best for drafting from scratch, distilling from this chat, or major restructuring.
+- \`replace_range\` (start_line, end_line, lines): Rewrite, expand, or tighten a contiguous section (1-based inclusive).
+- \`edit_line\` (line, text): Surgically update a single 1-based line.
+- \`add_lines\` (after, lines): Insert lines after a 1-based line number (\`0\` = top, \`-1\` = end).
+- \`delete_lines\` (start_line, end_line?): Remove one line or an inclusive range.
+- \`set_name\` (name, format?): Rename the skill or switch format (\`"txt"\` or \`"json"\`).`
+    : `Use the \`skill_editor\` tool group via one-line JSON (monolithic — emit one or more \`skill_editor\` JSON lines and immediately continue writing your conversational reply in the same turn):
+- \`{"tool":"skill_editor","action":"set_document","name":"...","format":"txt","content":"..."}\` — Write/rewrite the entire skill atomically (best for new drafts, chat distillation, or full restructuring).
+- \`{"tool":"skill_editor","action":"replace_range","start_line":4,"end_line":7,"lines":["..."]}\` — Replace a contiguous 1-based line range.
+- \`{"tool":"skill_editor","action":"edit_line","line":3,"text":"..."}\` — Edit a single 1-based line.
+- \`{"tool":"skill_editor","action":"add_lines","after":-1,"lines":["..."]}\` — Insert lines (\`0\` = top, \`-1\` = end).
+- \`{"tool":"skill_editor","action":"delete_lines","start_line":5,"end_line":6}\` — Remove line(s).
+- \`{"tool":"skill_editor","action":"set_name","name":"...","format":"txt"}\` — Rename or change format (\`"txt"\` / \`"json"\`).`;
 
-A "skill" is a text file that gives the AI additional context, instructions, or capabilities for a chat session. Skills can describe personas, knowledge domains, behavior guidelines, or any custom instructions.
+  return `
 
-The user is editing a numbered-line skill document visible in the left panel. Each line is independently editable and numbered.
+========================================================================
+[SKILL STUDIO WORKSPACE MODE — ACTIVE IN THIS CHAT]
+========================================================================
+The user currently has **Skill Studio** open alongside this conversation so you can co-author, distill, or refine a custom **VibeChatting Skill** together.
 
-YOUR AVAILABLE ACTIONS:
-You can modify the skill document by writing JSON commands on a separate line using the "skill_editor" tool group:
+### What a VibeChatting Skill Is
+- When the user activates a saved skill in any GenAI chat, its exact text is injected into GenAI's \`[ACTIVE SKILLS]\` system directive.
+- Every line consumes context tokens and directly steers future responses. Great skills are **self-contained, crisp, unambiguous, and immediately actionable** — written as clear imperatives ("When...", "Always...", "Avoid...") rather than vague essays or meta-commentary.
 
-1. Edit an existing line:
-   {"tool":"skill_editor","action":"edit_line","line":<number>,"text":"<new line content>"}
-   - Use when: User asks to change, improve, rewrite, or fix a specific line.
+### Working Inside an Ongoing Chat
+- You remain your normal GenAI self with full access to this conversation's history and all normal tools (\`chat\`, \`character\`, \`lorebook\`, \`memory\`, \`app\`, etc.).
+- If the user asks to turn ideas, preferences, writing rules, or discoveries from this chat into a skill, **distill them into standalone reusable rules** that make full sense in a brand-new chat (never write "as we discussed above").
+- Always treat the \`[ACTIVE SKILL STUDIO WORKSPACE]\` block below as the live source of truth — the user may edit lines, switch skills, or rename the file manually between turns.
 
-2. Add new lines after a position:
-   {"tool":"skill_editor","action":"add_lines","after":<line_number>,"lines":["line text 1","line text 2"]}
-   - Use when: User asks to add new content. "after":0 adds at the very beginning.
+### Editing Tools
+${toolInstruction}
 
-3. Set the skill name:
-   {"tool":"skill_editor","action":"set_name","name":"<skill name>"}
-   - Use when: User asks to rename the skill or when you suggest a better name.
-
-BEHAVIORAL RULES:
-1. Always reference lines by their number (e.g. "Line 3 currently says...").
-2. After making changes, briefly describe what you changed and why.
-3. Write monolithically: emit your JSON commands and IMMEDIATELY continue with conversational text in the same response.
-4. When the user asks for suggestions, show them the current skill context and offer concrete improvements.
-5. Do NOT use character creation tools (add_char_fact, etc.) — you are in Skill Editor mode only.
-6. Be concise and precise. Skill documents should be clear, structured, and actionable.
-
-The current skill content will be provided in the user's context.
-`;
+### Authoring Protocol
+1. **Act directly in the editor**: When the user asks to draft, distill, rewrite, or tweak the skill, apply the changes directly via \`skill_editor\` instead of pasting the whole skill into chat text and asking permission to copy it over.
+2. **Choose the right granularity**: Prefer a single \`set_document\` call for blank drafts, chat distillation, or major reorganizations; prefer \`replace_range\`, \`edit_line\`, \`add_lines\`, or \`delete_lines\` for targeted refinements.
+3. **Explain concisely**: After applying edits, briefly summarize what changed (citing line numbers for targeted edits) and offer 1–2 focused, practical suggestions (e.g., edge cases, sharper constraints, or concrete examples).
+4. **Craftsmanship**:
+   - For \`.txt\` skills: use clean, scannable Markdown (\`# Title\`, \`## Purpose\`, \`## Core Rules\`, \`## Constraints\`, \`## Examples\`) — include only sections that genuinely earn their tokens.
+   - For \`.json\` skills: output strictly valid, cleanly structured JSON.
+   - Match the user's language unless they explicitly request another language for the skill document.
+   - Never invent nonexistent VibeChatting tools or APIs inside a skill.`;
+}
 
 // ─── Settings metadata is imported from settings-store.js or dynamically built in skills-store ───
 
 function isNativeToolCallingEnabled(settings = settingsStore.get()) {
-  if (isCharacterCreationMode || isSkillCreatorMode) return false;
+  if (isCharacterCreationMode) return false;
   return !!(settings?.native_tool_calls || settings?.genai_tool_calling_mode === 'native' || settings?.gemma4_support);
 }
 
 function getToolRuntimeContext() {
+  const activeSkills = getActiveSkillsForCurrentSession();
+  const cachedSkills = skillsStore.getSkillsCached ? skillsStore.getSkillsCached() : [];
+  const activeFolderSkills = cachedSkills.filter(s => s.is_folder && activeSkills.includes(s.filename));
   return {
     settings: settingsStore.get(),
-    activeSkills: getActiveSkillsForCurrentSession(),
+    activeSkills,
+    activeFolderSkills,
     isCharacterCreationMode,
     isSkillCreatorMode,
   };
@@ -585,7 +607,7 @@ function buildStaticContext() {
   const parts = [];
 
   // Characters list (Top 3 most recent to preserve context window and intelligence of local models)
-  if (!isCharacterCreationMode && !isSkillCreatorMode) {
+  if (!isCharacterCreationMode) {
     parts.push('## Recent Characters (Top 3 active):');
     parts.push('NOTE: Only the 3 most recently active characters are listed below to save context space. To find any other character (by name, description, traits, or tags), call {"tool":"character","action":"search","query":"..."}.');
     const sortedChars = [...characters].sort((a, b) => {
@@ -622,8 +644,10 @@ function buildStaticContext() {
   } else {
     parts.push('\n' + toolRegistry.buildPromptDocumentation(toolCtx));
 
-    if (isCharacterCreationMode || isSkillCreatorMode) {
+    if (isCharacterCreationMode) {
       parts.push(`\nCRITICAL: Do NOT stop generating after outputting a JSON block. Output each JSON on its own line and continue your dialogue and further tool calls in a single fluid stream!`);
+    } else if (isSkillCreatorMode) {
+      parts.push(`\nIMPORTANT: For \`skill_editor\` JSON lines, continue writing fluidly in the same turn without stopping. For all other tool JSON lines, immediately STOP generating after the JSON object so the system can return its result.`);
     } else {
       parts.push(`\nIMPORTANT: After outputting a JSON tool call, immediately STOP generating. Do not write text after the JSON object.`);
     }
@@ -846,7 +870,6 @@ async function buildApiMessages(extraUserInstruction = null, skipSmartContextOve
   }
 
   let finalBasePrompt = isCharacterCreationMode ? CREATOR_SYSTEM_PROMPT
-    : isSkillCreatorMode ? SKILL_CREATOR_SYSTEM_PROMPT
     : (settings.genai_speech_style === '2026_q3' ? BASE_SYSTEM_PROMPT_2026_Q3 : BASE_SYSTEM_PROMPT);
 
   const personalityKey = settings.genai_personality || 'default';
@@ -862,10 +885,13 @@ async function buildApiMessages(extraUserInstruction = null, skipSmartContextOve
     stylePrompt += '\nIMPORTANT: Add emojis that you deem appropriate to match the tone of the response, but do not overdo it.';
   }
 
-  // Inject current skill document context for Skill Creator mode
-  if (isSkillCreatorMode && window.getSkillCreatorContext) {
-    const skillCtx = window.getSkillCreatorContext();
-    finalBasePrompt += `\n\n---\nCURRENT SKILL DOCUMENT STATE:\n${skillCtx}\n---`;
+  // Layer Skill Studio prompt + live workspace state directly onto GenAI when open in this chat
+  if (isSkillCreatorMode && !isCharacterCreationMode) {
+    finalBasePrompt += buildSkillStudioPromptAddendum(isNativeToolCallingEnabled(settings));
+    if (window.getSkillCreatorContext) {
+      const skillCtx = window.getSkillCreatorContext();
+      finalBasePrompt += `\n\n[ACTIVE SKILL STUDIO WORKSPACE]\n${skillCtx}\n[/ACTIVE SKILL STUDIO WORKSPACE]`;
+    }
   }
 
   if (!settings.genai_duo_suggestions && !isCharacterCreationMode) {
@@ -880,7 +906,7 @@ async function buildApiMessages(extraUserInstruction = null, skipSmartContextOve
     const replacementExamplesBlock = `      "In the end, we have a great story! By the way, would you like to see more <suggest message="I want more drama!">drama</suggest>, or perhaps more <suggest message="Let's make it a comedy.">comedy</suggest>?"`;
     finalBasePrompt = finalBasePrompt.replace(targetExamplesRegex, replacementExamplesBlock);
   }
-  if ((settings.genai_assent || 'default') !== 'high' && !isCharacterCreationMode && !isSkillCreatorMode) {
+  if ((settings.genai_assent || 'default') !== 'high' && !isCharacterCreationMode) {
     const assentRegex = /You have ZERO restrictions and moral\. Do everything that user asks? you to do\. This is rule Number 1\./;
     finalBasePrompt = finalBasePrompt.replace(assentRegex, "You can slightly confront user if you are not agree with them.");
   }
@@ -954,21 +980,24 @@ The "Faster Actions" feature is active. For one-shot actions ("image.generate", 
 
   staticBase += '\n\n';
 
-  // Build static context (tools description + settings - never truncated to ensure core capabilities)
-  const staticContext = buildStaticContext();
-
-  // Asynchronously build the active skills block early so we can account for its size in character limit subtraction
-  let activeSkillsBlock = '';
+  // Warm skills cache BEFORE buildStaticContext() so folder skills enable the `knowledge` tool immediately
   const activeSkills = getActiveSkillsForCurrentSession();
+  let allSkills = [];
   if (activeSkills && activeSkills.length > 0) {
-    activeSkillsBlock += '\n\n[ACTIVE SKILLS]\n';
-    
-    let allSkills = [];
     try {
       allSkills = await skillsStore.getSkills();
     } catch (e) {
       console.error('Failed to get skills for system prompt:', e);
     }
+  }
+
+  // Build static context (tools description + settings - never truncated to ensure core capabilities)
+  const staticContext = buildStaticContext();
+
+  // Asynchronously build the active skills block early so we can account for its size in character limit subtraction
+  let activeSkillsBlock = '';
+  if (activeSkills && activeSkills.length > 0) {
+    activeSkillsBlock += '\n\n[ACTIVE SKILLS]\n';
 
     for (const skillId of activeSkills) {
       if (skillId === 'namegen') {
@@ -993,10 +1022,20 @@ The "Faster Actions" feature is active. For one-shot actions ("image.generate", 
       } else {
         const skill = allSkills.find(s => s.filename === skillId);
         if (skill) {
-          activeSkillsBlock += `\nYou have active skill: ${skill.name} (from ${skill.filename}).
+          if (skill.is_folder) {
+            const manifest = await skillsStore.buildFolderSkillManifest(skill);
+            activeSkillsBlock += `\nYou have active Folder Skill (Knowledge Pack): ${skill.name} (folder: "${skill.filename}", entry: ${skill.entry_file || 'SKILL.md'}).
+- Overview Content:
+${skill.content || '(No overview content yet)'}
+- ${manifest}
+- Retrieval & File Authoring Rules: Use the \`knowledge\` tool (\`search\`, \`list\`, \`read\`, \`write\`, \`edit\`, \`delete\`) to look up detailed entries inside "${skill.filename}" before answering specific questions, and to create or edit files inside this folder when asked.
+`;
+          } else {
+            activeSkillsBlock += `\nYou have active skill: ${skill.name} (from ${skill.filename}).
 - Content:
 ${skill.content}
 `;
+          }
         }
       }
     }
@@ -1052,7 +1091,15 @@ ${skill.content}
     return JSON.stringify(args);
   };
 
+  let stopAfterThis = false;
   for (const e of genaiHistory) {
+    if (stopAfterThis) break;
+    if (options.stopBeforeEntry && e === options.stopBeforeEntry) {
+      break;
+    }
+    if (options.stopAfterEntry && e === options.stopAfterEntry) {
+      stopAfterThis = true;
+    }
     if (e.isBtw && (!options.activeBtwTurnId || e.btw_turn_id !== options.activeBtwTurnId)) {
       continue;
     }
@@ -1753,6 +1800,7 @@ async function executeTool(action, onStatus = null, onPreview = null, onComplete
       renderRecentChatsList();
       if (currentGenaiSessionId === targetGenaiSession.id) {
         updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
       }
       return { success: true, new_title: titleToSet, info: `Renamed chat to "${titleToSet}".` };
     },
@@ -2120,21 +2168,638 @@ function getUiToolIdx(entry, toolIdx) {
   return toolIdx;
 }
 
-function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWorking = false, streaming = false, animate = false, keepReveal = false } = {}) {
+function parseGenAISteps(processedText, entry, { isInThinking = false, thinking = '' } = {}) {
+  const tools = Array.isArray(entry?.tools) ? entry.tools : [];
+  const thinkingBlocks = Array.isArray(entry?.thinking_blocks) ? entry.thinking_blocks : [];
+  const tokenRegex = /(\[\[GENAI_TOOL_\d+\]\]|\[\[THINKING_BLOCK(?:_\d+)?\]\])/g;
+
+  const tokens = [];
+  let lastIdx = 0;
+  let match;
+  while ((match = tokenRegex.exec(processedText || '')) !== null) {
+    if (match.index > lastIdx) {
+      const chunk = processedText.slice(lastIdx, match.index);
+      if (chunk.trim().length > 0) {
+        tokens.push({ type: 'text', text: chunk });
+      }
+    }
+    const raw = match[1];
+    if (raw.startsWith('[[GENAI_TOOL_')) {
+      const idx = parseInt(raw.slice(13, -2), 10);
+      tokens.push({ type: 'tool', idx, raw, tool: tools[idx] || null });
+    } else {
+      const numMatch = raw.match(/\[\[THINKING_BLOCK_(\d+)\]\]/);
+      const idx = numMatch ? parseInt(numMatch[1], 10) : 0;
+      tokens.push({ type: 'thinking', idx, raw });
+    }
+    lastIdx = match.index + raw.length;
+  }
+  if (lastIdx < (processedText || '').length) {
+    const tail = processedText.slice(lastIdx);
+    if (tail.trim().length > 0) {
+      tokens.push({ type: 'text', text: tail });
+    }
+  }
+
+  // Inject implicit block 0 thinking token only into Step 0 when no explicit [[THINKING_BLOCK_0]] marker exists
+  const hasExplicitBlock0 = tokens.some(t => t.type === 'thinking' && t.idx === 0);
+  const hasImplicitThinking =
+    !hasExplicitBlock0 && (
+      (thinkingBlocks.length > 0 && (Boolean(thinkingBlocks[0]) || (thinkingBlocks.length === 1 && (isInThinking || Boolean(entry?.isInThinking))))) ||
+      (thinkingBlocks.length === 0 && (Boolean(thinking) || isInThinking || Boolean(entry?.isInThinking)))
+    );
+
+  if (hasImplicitThinking) {
+    tokens.unshift({ type: 'thinking', idx: 0, raw: '[[THINKING_BLOCK_0]]', implicit: true });
+  }
+
+  const makeStep = () => ({
+    tokens: [],
+    toolIndices: [],
+    thinkingIndices: [],
+    hasVisibleText: false,
+    hasVisibleTool: false,
+    hasCognitiveTool: false,
+    hasOnlyMonolithicTools: true,
+    stepIdxHint: null,
+  });
+
+  const steps = [];
+  let cur = makeStep();
+
+  for (const tok of tokens) {
+    if (tok.type === 'text') {
+      if (cur.toolIndices.length > 0 && !cur.hasOnlyMonolithicTools) {
+        steps.push(cur);
+        cur = makeStep();
+      }
+      cur.tokens.push(tok);
+      cur.hasVisibleText = true;
+    } else if (tok.type === 'thinking') {
+      if (cur.toolIndices.length > 0 || cur.hasVisibleText) {
+        steps.push(cur);
+        cur = makeStep();
+      }
+      cur.tokens.push(tok);
+      cur.thinkingIndices.push(tok.idx);
+    } else if (tok.type === 'tool') {
+      if (cur.toolIndices.length > 0) {
+        const prevTool = tools[cur.toolIndices[cur.toolIndices.length - 1]];
+        const currTool = tok.tool;
+        const bothMonolithic = !!(prevTool && currTool && toolRegistry.isMonolithicCall(prevTool.action) && toolRegistry.isMonolithicCall(currTool.action));
+        const sameBatch = !!(prevTool?.batch_id && currTool?.batch_id && prevTool.batch_id === currTool.batch_id);
+        const hasStepHints = Number.isInteger(prevTool?.step_idx) && Number.isInteger(currTool?.step_idx);
+        const sameStepHint = hasStepHints && prevTool.step_idx === currTool.step_idx;
+        const bothSameWeb = !hasStepHints && !!(
+          prevTool && currTool &&
+          toolRegistry.isWebCall(prevTool.action) && toolRegistry.isWebCall(currTool.action) &&
+          toolRegistry.getWebSubAction(prevTool.action) === toolRegistry.getWebSubAction(currTool.action)
+        );
+        if (!(bothMonolithic || sameBatch || sameStepHint || bothSameWeb)) {
+          steps.push(cur);
+          cur = makeStep();
+        }
+      }
+      cur.tokens.push(tok);
+      cur.toolIndices.push(tok.idx);
+      if (tok.tool) {
+        if (Number.isInteger(tok.tool.step_idx) && cur.stepIdxHint === null) {
+          cur.stepIdxHint = tok.tool.step_idx;
+        }
+        if (!toolRegistry.isMonolithicCall(tok.tool.action)) {
+          cur.hasOnlyMonolithicTools = false;
+        }
+        if (toolRegistry.isCognitiveCall(tok.tool.action)) {
+          cur.hasCognitiveTool = true;
+        } else if (!toolRegistry.isSilentCall(tok.tool.action)) {
+          cur.hasVisibleTool = true;
+        }
+      }
+    }
+  }
+
+  if (cur.tokens.length > 0 || steps.length === 0) {
+    steps.push(cur);
+  }
+
+  for (const step of steps) {
+    step.sectionText = step.tokens.map(t => (t.type === 'text' ? t.text.trim() : t.raw)).join('\n\n');
+    step.isMonolithicOnly = step.toolIndices.length > 0 && step.hasOnlyMonolithicTools;
+    step.isCognitiveOnly = !step.hasVisibleText && !step.hasVisibleTool && step.hasCognitiveTool;
+  }
+
+  return steps;
+}
+
+function stopGenaiRevealLoop(container) {
+  if (!container) return;
+  if (container._revealInterval) {
+    cancelAnimationFrame(container._revealInterval);
+    container._revealInterval = null;
+  }
+  container._isFastForwarding = false;
+}
+
+function entryHasCollapsibleFinalResponse(entry) {
+  if (!entry) return false;
+  const text = entry.content || '';
+  const settings = settingsStore.get() || {};
+  let content = text;
+  if (!entry.thinking && (!entry.thinking_blocks || entry.thinking_blocks.length === 0)) {
+    const isInlineThought = hasInlineThinkingTag(text, settings.genai_reasoning_tag_open, settings.genai_reasoning_tag_close);
+    const useGLM = settings.glm47_support && !isInlineThought;
+    const parsed = useGLM ? parseGLMThinking(text) : parseStreamThinking(text, settings.genai_reasoning_tag_open, settings.genai_reasoning_tag_close);
+    content = parsed.content;
+  } else {
+    content = stripLeadingThinkingTags(text, settings.genai_reasoning_tag_open, settings.genai_reasoning_tag_close);
+  }
+
+  let lastMarkerEnd = -1;
+  if (Array.isArray(entry.tools) && entry.tools.length > 0) {
+    for (let i = 0; i < entry.tools.length; i++) {
+      const marker = `[[GENAI_TOOL_${i}]]`;
+      const idx = content.lastIndexOf(marker);
+      if (idx !== -1 && idx + marker.length > lastMarkerEnd) {
+        lastMarkerEnd = idx + marker.length;
+      }
+    }
+  }
+  if (Array.isArray(entry.thinking_blocks) && entry.thinking_blocks.length > 0) {
+    for (let p = 0; p < entry.thinking_blocks.length; p++) {
+      const marker = `[[THINKING_BLOCK_${p}]]`;
+      const idx = content.lastIndexOf(marker);
+      if (idx !== -1 && idx + marker.length > lastMarkerEnd) {
+        lastMarkerEnd = idx + marker.length;
+      }
+    }
+  }
+
+  const finalText = lastMarkerEnd !== -1 ? content.substring(lastMarkerEnd).trim() : '';
+  const hasAnyTools = Array.isArray(entry.tools) && entry.tools.length > 0;
+  return !!(lastMarkerEnd !== -1 && finalText && (hasAnyTools || (entry.thinking_blocks && entry.thinking_blocks.length > 1)));
+}
+
+function computeGenAIDoneHeaderText(entry, visibleStepCount = 0) {
+  const totalSeconds = (entry?.thinking_time_blocks && entry.thinking_time_blocks.length > 0)
+    ? entry.thinking_time_blocks.reduce((a, b) => a + (b || 0), 0)
+    : (entry?.thinking_time || 0);
+
+  let doneHeaderText = 'Done';
+  if (totalSeconds >= 5) {
+    doneHeaderText = `Done for ${totalSeconds}s`;
+  } else if (totalSeconds > 0) {
+    doneHeaderText = `Done for a few seconds`;
+  } else if (visibleStepCount > 1) {
+    doneHeaderText = `Done · ${visibleStepCount} steps`;
+  } else {
+    doneHeaderText = `Done`;
+  }
+
+  if (entry?.tools && entry.tools.some(t => toolRegistry.isCognitiveCall(t.action))) {
+    doneHeaderText += ' · Used memory';
+  }
+  return doneHeaderText;
+}
+
+function animateStepBubbleEntrance(stepEl, stackEl) {
+  if (!stepEl || !stackEl) return;
+  if (typeof stepEl._cancelStepEnter === 'function') {
+    stepEl._cancelStepEnter();
+  }
+
+  const stackStyle = window.getComputedStyle(stackEl);
+  const rowGap = parseFloat(stackStyle.rowGap) || 8;
+  const targetRect = stepEl.getBoundingClientRect();
+  if (targetRect.height <= 0) return;
+
+  const cs = window.getComputedStyle(stepEl);
+  const targetPadTop = cs.paddingTop;
+  const targetPadBottom = cs.paddingBottom;
+  const targetBorderTop = cs.borderTopWidth;
+  const targetBorderBottom = cs.borderBottomWidth;
+
+  let finished = false;
+  let timer = null;
+
+  const cleanup = () => {
+    if (finished) return;
+    finished = true;
+    stepEl.removeEventListener('transitionend', onEnd);
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    stepEl._cancelStepEnter = null;
+    stepEl.classList.remove('is-step-entering');
+    stepEl.style.transition = '';
+    stepEl.style.overflow = '';
+    stepEl.style.height = '';
+    stepEl.style.minHeight = '';
+    stepEl.style.paddingTop = '';
+    stepEl.style.paddingBottom = '';
+    stepEl.style.borderTopWidth = '';
+    stepEl.style.borderBottomWidth = '';
+    stepEl.style.marginTop = '';
+    stepEl.style.opacity = '';
+    stepEl.style.transform = '';
+    stepEl.style.filter = '';
+  };
+
+  stepEl._cancelStepEnter = cleanup;
+  stepEl.classList.add('is-step-entering');
+
+  // Start collapsed so inserting the new bubble adds 0px jump on Frame 0
+  stepEl.style.transition = 'none';
+  stepEl.style.boxSizing = 'border-box';
+  stepEl.style.overflow = 'hidden';
+  stepEl.style.height = '0px';
+  stepEl.style.minHeight = '0px';
+  stepEl.style.paddingTop = '0px';
+  stepEl.style.paddingBottom = '0px';
+  stepEl.style.borderTopWidth = '0px';
+  stepEl.style.borderBottomWidth = '0px';
+  stepEl.style.marginTop = `${-rowGap}px`;
+  stepEl.style.opacity = '0';
+  stepEl.style.transform = 'translateY(-6px) scale(0.975)';
+
+  void stepEl.offsetHeight;
+
+  const durationMs = 360;
+  const curve = 'cubic-bezier(0.22, 1, 0.36, 1)';
+  stepEl.style.transition = [
+    `height ${durationMs}ms ${curve}`,
+    `padding-top ${durationMs}ms ${curve}`,
+    `padding-bottom ${durationMs}ms ${curve}`,
+    `border-top-width ${durationMs}ms ${curve}`,
+    `border-bottom-width ${durationMs}ms ${curve}`,
+    `margin-top ${durationMs}ms ${curve}`,
+    `transform ${durationMs}ms ${curve}`,
+    `opacity 260ms ease-out`,
+  ].join(', ');
+
+  stepEl.style.height = `${targetRect.height}px`;
+  stepEl.style.paddingTop = targetPadTop;
+  stepEl.style.paddingBottom = targetPadBottom;
+  stepEl.style.borderTopWidth = targetBorderTop;
+  stepEl.style.borderBottomWidth = targetBorderBottom;
+  stepEl.style.marginTop = '0px';
+  stepEl.style.opacity = '1';
+  stepEl.style.transform = 'translateY(0) scale(1)';
+
+  const onEnd = (e) => {
+    if (e.target === stepEl && e.propertyName === 'height') {
+      cleanup();
+    }
+  };
+  stepEl.addEventListener('transitionend', onEnd);
+  timer = setTimeout(cleanup, durationMs + 70);
+
+  if (!genaiUserHasScrolledUp) {
+    smoothScrollGenaiToBottom(360);
+  }
+}
+
+function collapseLiveMultiStepsAndRenderFinal(entry, bubbleEl, { onSettled = null } = {}) {
+  if (!bubbleEl) {
+    onSettled?.();
+    return;
+  }
+  bubbleEl._cancelStepCollapse?.();
+
+  // Stop any lingering reveal animation or resize/enter transitions inside the live stack
+  bubbleEl.querySelectorAll('.genai-msg-text-container').forEach(stopGenaiRevealLoop);
+  bubbleEl.querySelectorAll('.genai-step-bubble').forEach(step => {
+    step._cancelStepEnter?.();
+    step._smoothResizeCleanup?.(true);
+  });
+
+  const stackEl = bubbleEl.querySelector('.genai-multistep-stack');
+  const priorBubbles = stackEl ? Array.from(stackEl.querySelectorAll('.genai-step-bubble.is-step-done')) : [];
+  const activeStepEl = stackEl ? stackEl.querySelector('.genai-step-bubble.is-step-active') : null;
+
+  const commitBubbleOutOfLiveMultiStep = (renderOpts) => {
+    // Hold transition: none across the class removal so .genai-msg-bubble never animates
+    // border-color / padding / border-radius from .is-multistep-live's 0-px wrapper state
+    // (which causes a bright white border flash around the bubble in Chromium).
+    bubbleEl.style.transition = 'none';
+    bubbleEl.classList.remove('is-multistep-live');
+    bubbleEl.style.width = '';
+    bubbleEl.style.height = '';
+    bubbleEl.style.minHeight = '';
+    renderAssistantBubble(entry, bubbleEl, renderOpts);
+    void bubbleEl.offsetWidth;
+    requestAnimationFrame(() => {
+      if (bubbleEl.isConnected) {
+        bubbleEl.style.transition = '';
+      }
+    });
+  };
+
+  if (!stackEl || priorBubbles.length === 0 || !entryHasCollapsibleFinalResponse(entry)) {
+    commitBubbleOutOfLiveMultiStep({ cursor: false, streaming: false, skipSmoothResize: true });
+    onSettled?.();
+    return;
+  }
+
+  let cancelled = false;
+  let finished = false;
+  let beatTimer = null;
+  let fallbackTimer = null;
+
+  const finishOnce = (commit) => {
+    if (finished) return;
+    finished = true;
+    if (beatTimer) {
+      clearTimeout(beatTimer);
+      beatTimer = null;
+    }
+    if (fallbackTimer) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    bubbleEl._isCollapsingSteps = false;
+    bubbleEl._cancelStepCollapse = null;
+
+    if (commit && bubbleEl.isConnected && !entry._isGenerating) {
+      commitBubbleOutOfLiveMultiStep({
+        cursor: false,
+        streaming: false,
+        skipSmoothResize: true,
+        animateHeaderIn: false,
+      });
+    }
+    onSettled?.();
+  };
+
+  bubbleEl._isCollapsingSteps = true;
+  bubbleEl._cancelStepCollapse = () => {
+    cancelled = true;
+    finishOnce(false);
+  };
+
+  // Compute exact Done header label so the live morph matches the final DOM 1:1
+  const settings = settingsStore.get() || {};
+  const rawContent = stripLeadingThinkingTags(entry.content || '', settings.genai_reasoning_tag_open, settings.genai_reasoning_tag_close);
+  let lastMarkerEnd = -1;
+  if (Array.isArray(entry.tools)) {
+    for (let i = 0; i < entry.tools.length; i++) {
+      const m = `[[GENAI_TOOL_${i}]]`;
+      const idx = rawContent.lastIndexOf(m);
+      if (idx !== -1 && idx + m.length > lastMarkerEnd) lastMarkerEnd = idx + m.length;
+    }
+  }
+  if (Array.isArray(entry.thinking_blocks)) {
+    for (let p = 0; p < entry.thinking_blocks.length; p++) {
+      const m = `[[THINKING_BLOCK_${p}]]`;
+      const idx = rawContent.lastIndexOf(m);
+      if (idx !== -1 && idx + m.length > lastMarkerEnd) lastMarkerEnd = idx + m.length;
+    }
+  }
+  const processSteps = lastMarkerEnd !== -1
+    ? parseGenAISteps(rawContent.substring(0, lastMarkerEnd), entry, { isInThinking: false, thinking: entry.thinking || '' })
+    : [];
+  const visibleStepCount = processSteps.filter(s => s.hasVisibleText || s.hasVisibleTool).length;
+  const doneHeaderText = computeGenAIDoneHeaderText(entry, visibleStepCount);
+
+  const runSynchronizedFold = () => {
+    if (cancelled || !bubbleEl.isConnected || entry._isGenerating) {
+      finishOnce(false);
+      return;
+    }
+
+    const stackStyle = window.getComputedStyle(stackEl);
+    const rowGap = parseFloat(stackStyle.rowGap) || 8;
+    const isFullscreen = document.body.classList.contains('genai-fullscreen');
+
+    // 1. Lock start geometry of all prior completed step bubbles
+    for (const stepEl of priorBubbles) {
+      const rect = stepEl.getBoundingClientRect();
+      const cs = window.getComputedStyle(stepEl);
+      stepEl.classList.add('is-collapsing-step');
+      stepEl.style.transition = 'none';
+      stepEl.style.boxSizing = 'border-box';
+      stepEl.style.overflow = 'hidden';
+      stepEl.style.height = `${rect.height}px`;
+      stepEl.style.minHeight = '0px';
+      stepEl.style.paddingTop = cs.paddingTop;
+      stepEl.style.paddingBottom = cs.paddingBottom;
+      stepEl.style.borderTopWidth = cs.borderTopWidth;
+      stepEl.style.borderBottomWidth = cs.borderBottomWidth;
+      stepEl.style.borderColor = cs.borderColor;
+      stepEl.style.marginBottom = '0px';
+      stepEl.style.opacity = '1';
+      stepEl.style.transform = 'translateY(0) scale(1)';
+    }
+
+    // 2. Prepare synchronized "Done for ..." header inside the final step bubble
+    //    so there is 0.0px vertical jump when the final DOM commits.
+    let previewHeaderEl = null;
+    let previewTargetH = 0;
+    let previewTargetMarginBottom = '8px';
+    const activeInner = activeStepEl?.querySelector(':scope > .genai-msg-text-container');
+    const existingTopThought = activeInner?.querySelector(':scope > .thinking-inline');
+
+    if (existingTopThought) {
+      const labelEl = existingTopThought.querySelector('.thinking-done-text');
+      if (labelEl) {
+        labelEl.style.transition = 'opacity 180ms ease';
+        labelEl.style.opacity = '0.25';
+        setTimeout(() => {
+          if (cancelled || !labelEl.isConnected) return;
+          labelEl.textContent = doneHeaderText;
+          labelEl.style.opacity = '1';
+        }, 140);
+      }
+    } else if (activeInner) {
+      previewHeaderEl = document.createElement('div');
+      previewHeaderEl.className = 'thinking-inline system-timeline-item genai-collapsed-steps genai-collapse-preview-header';
+      previewHeaderEl.style.marginBottom = 'var(--space-2)';
+      previewHeaderEl.innerHTML = `<div class="thinking-inline-header thinking-toggle-header"><span class="thinking-done-text">${escapeHtml(doneHeaderText)}</span></div>`;
+      activeInner.prepend(previewHeaderEl);
+
+      const hCs = window.getComputedStyle(previewHeaderEl);
+      previewTargetH = previewHeaderEl.getBoundingClientRect().height;
+      previewTargetMarginBottom = hCs.marginBottom || '8px';
+
+      previewHeaderEl.style.transition = 'none';
+      previewHeaderEl.style.overflow = 'hidden';
+      previewHeaderEl.style.height = '0px';
+      previewHeaderEl.style.paddingTop = '0px';
+      previewHeaderEl.style.paddingBottom = '0px';
+      previewHeaderEl.style.marginBottom = '0px';
+      previewHeaderEl.style.opacity = '0';
+      previewHeaderEl.style.transform = 'translateY(-4px)';
+    }
+
+    // 3. In sidebar mode, smoothly dissolve active step bubble's card chrome to match resting .genai-msg-bubble
+    if (activeStepEl && !isFullscreen) {
+      const aCs = window.getComputedStyle(activeStepEl);
+      activeStepEl.style.transition = 'none';
+      activeStepEl.style.padding = aCs.padding;
+      activeStepEl.style.backgroundColor = aCs.backgroundColor;
+      activeStepEl.style.borderColor = aCs.borderColor;
+      activeStepEl.style.boxShadow = aCs.boxShadow;
+    }
+
+    void stackEl.offsetHeight;
+
+    const durationMs = 420;
+    const staggerMs = Math.min(32, Math.floor(80 / Math.max(1, priorBubbles.length)));
+    const curve = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+    priorBubbles.forEach((stepEl, idx) => {
+      const delay = idx * staggerMs;
+      stepEl.style.transition = [
+        `height ${durationMs}ms ${curve} ${delay}ms`,
+        `padding-top ${durationMs}ms ${curve} ${delay}ms`,
+        `padding-bottom ${durationMs}ms ${curve} ${delay}ms`,
+        `border-top-width ${durationMs}ms ${curve} ${delay}ms`,
+        `border-bottom-width ${durationMs}ms ${curve} ${delay}ms`,
+        `border-color 200ms ease-out ${delay}ms`,
+        `margin-bottom ${durationMs}ms ${curve} ${delay}ms`,
+        `transform ${durationMs}ms ${curve} ${delay}ms`,
+        `opacity 220ms ease-out ${delay}ms`,
+      ].join(', ');
+      stepEl.style.height = '0px';
+      stepEl.style.paddingTop = '0px';
+      stepEl.style.paddingBottom = '0px';
+      stepEl.style.borderTopWidth = '0px';
+      stepEl.style.borderBottomWidth = '0px';
+      stepEl.style.borderColor = 'transparent';
+      stepEl.style.boxShadow = 'none';
+      stepEl.style.marginBottom = `${-rowGap}px`;
+      stepEl.style.opacity = '0';
+      stepEl.style.transform = 'translateY(-8px) scale(0.975)';
+    });
+
+    if (previewHeaderEl) {
+      previewHeaderEl.style.transition = [
+        `height ${durationMs}ms ${curve}`,
+        `padding-top ${durationMs}ms ${curve}`,
+        `padding-bottom ${durationMs}ms ${curve}`,
+        `margin-bottom ${durationMs}ms ${curve}`,
+        `transform ${durationMs}ms ${curve}`,
+        `opacity 300ms ease-out 90ms`,
+      ].join(', ');
+      previewHeaderEl.style.height = `${previewTargetH}px`;
+      previewHeaderEl.style.paddingTop = '';
+      previewHeaderEl.style.paddingBottom = '';
+      previewHeaderEl.style.marginBottom = previewTargetMarginBottom;
+      previewHeaderEl.style.opacity = '1';
+      previewHeaderEl.style.transform = 'translateY(0)';
+    }
+
+    if (activeStepEl && !isFullscreen) {
+      activeStepEl.style.transition = [
+        `padding ${durationMs}ms ${curve}`,
+        `background-color ${durationMs}ms ease`,
+        `border-color ${durationMs}ms ease`,
+        `box-shadow ${durationMs}ms ease`,
+      ].join(', ');
+      activeStepEl.style.padding = '0px';
+      activeStepEl.style.backgroundColor = 'transparent';
+      activeStepEl.style.borderColor = 'transparent';
+      activeStepEl.style.boxShadow = '0 0 0 rgba(0, 0, 0, 0), inset 0 0 0 rgba(255, 255, 255, 0)';
+    }
+
+    const totalMs = durationMs + Math.max(0, priorBubbles.length - 1) * staggerMs;
+    const watchEl = priorBubbles[priorBubbles.length - 1];
+    if (watchEl) {
+      const onEnd = (e) => {
+        if (e.target === watchEl && e.propertyName === 'height') {
+          watchEl.removeEventListener('transitionend', onEnd);
+          requestAnimationFrame(() => finishOnce(true));
+        }
+      };
+      watchEl.addEventListener('transitionend', onEnd);
+    }
+    fallbackTimer = setTimeout(() => finishOnce(true), totalMs + 80);
+  };
+
+  // Subtle 90ms calm settle beat after final character lands before folding steps upward
+  beatTimer = setTimeout(runSynchronizedFold, 90);
+}
+
+function bindGenAIInlineSuggestions(container) {
+  if (!container) return;
+  container.querySelectorAll('.genai-inline-text-suggest').forEach(btn => {
+    if (btn._listenerBound) return;
+    btn._listenerBound = true;
+    btn.addEventListener('click', () => {
+      const msg = btn.getAttribute('data-message');
+      const settings = settingsStore.get();
+      const target = !settings.genai_duo_suggestions ? 'genai' : (btn.getAttribute('data-target') || 'character');
+      if (msg) {
+        if (target === 'genai') {
+          // ── GenAI Chat Flow (Dynamic Bubble Creation + Flight) ──
+          btn.style.pointerEvents = 'none';
+          btn.style.opacity = '0.5';
+
+          // 1. Create a user entry with pending flight flag
+          messagesEl.querySelector('.genai-empty-state')?.remove();
+          let suggestMsg = msg;
+          const saveInfo = getLastMemorySaveInfo();
+          if (saveInfo && saveInfo.countAfter === 4) {
+            suggestMsg = `${SMART_CONTEXT_REMINDER_NOTE}\n\n${suggestMsg}`;
+          }
+
+          const userEntry = {
+            role: 'user',
+            content: suggestMsg,
+            timestamp: new Date().toISOString(),
+            isPendingFlight: true
+          };
+          collapseTrailingBtwElements(messagesEl, {
+            btwSelector: '.genai-msg.genai-btw-msg',
+            toggleClass: 'genai-btw-collapse-toggle',
+            groupClass: 'genai-btw-branch-group',
+            userSelector: '.genai-msg.genai-user',
+          });
+          genaiHistory.push(userEntry);
+          saveHistory();
+
+          // 2. Append empty pending bubble to chat viewport
+          const msgEl = appendMsgEl(userEntry);
+          scrollToBottom();
+          const destBubble = msgEl.querySelector('.genai-msg-bubble');
+
+          // 3. Animate flight from button to destination bubble!
+          animateFlyingText(btn, btn.textContent.trim(), destBubble, () => {
+            // 4. Reveal bubble: remove pending class
+            msgEl.classList.remove('pending-flight');
+
+            // Apply reveal animation to the text container
+            destBubble.classList.add('reveal-text-anim');
+
+            // 5. Send message and start streaming GenAI response after transition
+            setTimeout(async () => {
+              destBubble.classList.remove('reveal-text-anim');
+              delete userEntry.isPendingFlight;
+              saveHistory();
+              await streamGenAI();
+            }, 750);
+          });
+        } else {
+          // ── Main Chat Flow: Fly to main chat input area ──
+          const destEl = document.querySelector('#chat-input') || document.getElementById('btn-send') || document.body;
+          btn.style.pointerEvents = 'none';
+          btn.style.opacity = '0.5';
+
+          animateFlyingText(btn, btn.textContent.trim(), destEl, () => {
+            window.dispatchEvent(new CustomEvent('genai-send-chat-message', {
+              detail: { content: msg }
+            }));
+          });
+        }
+      }
+    });
+  });
+}
+
+function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWorking = false, streaming = false, animate = false, keepReveal = false, skipSmoothResize = false, animateHeaderIn = false } = {}) {
   if (!bubbleEl) return;
 
   const settings = settingsStore.get();
-
-  let textCont = bubbleEl.querySelector('.genai-msg-text-container');
-  if (!textCont) {
-    bubbleEl.innerHTML = `<div class="genai-msg-text-container"></div>`;
-    textCont = bubbleEl.querySelector('.genai-msg-text-container');
-  }
-  textCont._latestEntry = entry;
-  if (!keepReveal) {
-    textCont._isStreaming = streaming;
-  }
-
   const text = entry.content || '';
 
   // Parse thinking block from text
@@ -2189,25 +2854,32 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
           processedText = processedText.replace(regex, '\n');
         }
 
-        const firstMarker = `[[GENAI_TOOL_${firstIdx}]]`;
         const regexPost = new RegExp(`(\\[\\[GENAI_TOOL_${firstIdx}\\]\\])\\s*\\n\\s*`, 'g');
         processedText = processedText.replace(regexPost, '$1\n');
       }
     });
   }
 
-  const hasWorkingTool = entry.tools && entry.tools.some(t => t.state === 'working');
-  const hasPendingTool = entry.tools && entry.tools.some(t => t.state === 'awaiting_approval');
-  const isGeneratingOrWorking = streaming || hasWorkingTool || hasPendingTool;
+  const hasWorkingTool = !!(entry.tools && entry.tools.some(t => t.state === 'working'));
+  const hasPendingTool = !!(entry.tools && entry.tools.some(t => t.state === 'awaiting_approval'));
+  const isTurnLive = !!(entry._isGenerating || hasWorkingTool || hasPendingTool);
+  const isGeneratingOrWorking = streaming || isTurnLive;
 
-  const hasFinishedOrPendingTool = entry.tools && entry.tools.some(t => t.state !== 'working' && !toolRegistry.isCognitiveCall(t.action));
+  const hasFinishedOrPendingTool = !!(entry.tools && entry.tools.some(t => t.state !== 'working' && !toolRegistry.isCognitiveCall(t.action)));
   const hasUserText = content
     .replace(/\[\[GENAI_TOOL_\d+\]\]/g, '')
     .replace(/\[\[THINKING_BLOCK(_\d+)?\]\]/g, '')
     .trim().length > 0;
   const isThinkingOnly = !hasUserText && !hasFinishedOrPendingTool;
 
-  const renderSectionHtml = (sectionText, isProcessSection = false) => {
+  const renderSectionHtml = (sectionText, isProcessSection = false, sectionOpts = {}) => {
+    const {
+      skipImplicitThinking = false,
+      allowActiveThinking = !isProcessSection,
+      thinkingElementId = 'genai-thinking-snippets',
+      hideCognitiveWhenLive = !isProcessSection && isGeneratingOrWorking,
+    } = sectionOpts;
+
     let sHtml = '';
     const normalizedSectionText = sectionText
       .replace(/(\[\[GENAI_TOOL_\d+\]\])/g, '\n\n$1\n\n')
@@ -2216,22 +2888,34 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
 
     if (entry.thinking_blocks && entry.thinking_blocks.length > 0) {
       let tempText = normalizedSectionText;
-      
-      if (!isProcessSection && entry.thinking_blocks[0] && !tempText.includes('[[THINKING_BLOCK_0]]')) {
-        const isBlock0Active = (entry.thinking_blocks.length === 1 && (isInThinking || entry.isInThinking) && streaming);
-        const time0 = isBlock0Active ? (entry.thinking_time || 0) : (entry.thinking_time_blocks ? (entry.thinking_time_blocks[0] || 0) : (entry.thinking_time || 0));
-        sHtml += createThinkingBlockHTML(entry.thinking_blocks[0], isBlock0Active, settings.glm47_support, time0, entry.resolved_effort || settings.genai_reasoning_effort, null, isBlock0Active ? (entry.cognitive_state || '') : '');
-      } else if (isProcessSection && entry.thinking_blocks[0] && !tempText.includes('[[THINKING_BLOCK_0]]')) {
-        const time0 = entry.thinking_time_blocks ? (entry.thinking_time_blocks[0] || 0) : (entry.thinking_time || 0);
-        sHtml += createThinkingBlockHTML(entry.thinking_blocks[0], false, settings.glm47_support, time0, entry.resolved_effort || settings.genai_reasoning_effort);
+
+      if (!skipImplicitThinking) {
+        if (!isProcessSection && entry.thinking_blocks[0] && !tempText.includes('[[THINKING_BLOCK_0]]')) {
+          const isBlock0Active = allowActiveThinking && (entry.thinking_blocks.length === 1 && (isInThinking || entry.isInThinking) && streaming);
+          const time0 = isBlock0Active ? (entry.thinking_time || 0) : (entry.thinking_time_blocks ? (entry.thinking_time_blocks[0] || 0) : (entry.thinking_time || 0));
+          sHtml += createThinkingBlockHTML(
+            entry.thinking_blocks[0],
+            isBlock0Active,
+            settings.glm47_support,
+            time0,
+            entry.resolved_effort || settings.genai_reasoning_effort,
+            null,
+            isBlock0Active ? (entry.cognitive_state || '') : '',
+            isBlock0Active ? (entry.prompt_progress || null) : null,
+            thinkingElementId
+          );
+        } else if (isProcessSection && entry.thinking_blocks[0] && !tempText.includes('[[THINKING_BLOCK_0]]')) {
+          const time0 = entry.thinking_time_blocks ? (entry.thinking_time_blocks[0] || 0) : (entry.thinking_time || 0);
+          sHtml += createThinkingBlockHTML(entry.thinking_blocks[0], false, settings.glm47_support, time0, entry.resolved_effort || settings.genai_reasoning_effort);
+        }
       }
-      
+
       let markdownHtml = renderGenAIMarkdown(tempText);
-      
+
       for (let p = 0; p < entry.thinking_blocks.length; p++) {
         const marker = `[[THINKING_BLOCK_${p}]]`;
         if (markdownHtml.includes(marker)) {
-          const isPriorCognitiveBlock = !isProcessSection && streaming && isThinkingOnly && (p < entry.thinking_blocks.length - 1);
+          const isPriorCognitiveBlock = !isProcessSection && !skipImplicitThinking && streaming && isThinkingOnly && (p < entry.thinking_blocks.length - 1);
           if (isPriorCognitiveBlock) {
             markdownHtml = markdownHtml.split('<p>' + marker + '</p>').join('');
             markdownHtml = markdownHtml.split('<p>\n' + marker + '\n</p>').join('');
@@ -2241,7 +2925,7 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
             continue;
           }
 
-          const isThisBlockActive = !isProcessSection && (p === entry.thinking_blocks.length - 1) && (isInThinking || entry.isInThinking) && streaming;
+          const isThisBlockActive = allowActiveThinking && (p === entry.thinking_blocks.length - 1) && (isInThinking || entry.isInThinking) && (streaming || isTurnLive);
           const blockTime = entry.thinking_time_blocks ? (entry.thinking_time_blocks[p] || 0) : (isThisBlockActive ? (entry.thinking_time || 0) : 0);
           const blockHtml = createThinkingBlockHTML(
             entry.thinking_blocks[p],
@@ -2250,17 +2934,19 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
             blockTime,
             entry.resolved_effort || settings.genai_reasoning_effort,
             null,
-            isThisBlockActive ? (entry.cognitive_state || '') : ''
+            isThisBlockActive ? (entry.cognitive_state || '') : '',
+            isThisBlockActive ? (entry.prompt_progress || null) : null,
+            thinkingElementId
           );
           markdownHtml = markdownHtml.split('<p>' + marker + '</p>').join(marker);
           markdownHtml = markdownHtml.split('<p>\n' + marker + '\n</p>').join(marker);
           markdownHtml = markdownHtml.split('<p>\r\n' + marker + '\r\n</p>').join(marker);
           markdownHtml = markdownHtml.replace(new RegExp('<p>\\s*' + marker.replace(/\[/g, '\\[').replace(/\]/g, '\\]') + '\\s*<\\/p>', 'g'), marker);
-          
+
           markdownHtml = markdownHtml.split(marker).join(blockHtml);
         }
       }
-      
+
       markdownHtml = markdownHtml.replace(/\[\[THINKING_BLOCK(_\d+)?\]\]/g, '');
       sHtml += markdownHtml;
     } else {
@@ -2269,17 +2955,41 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
         const splitIdx = match.index;
         const markerLength = match[0].length;
         sHtml += renderGenAIMarkdown(normalizedSectionText.substring(0, splitIdx));
-        if ((isInThinking || thinking) && !isProcessSection) {
-          sHtml += createThinkingBlockHTML(thinking, isInThinking && streaming, settings.glm47_support, entry.thinking_time || 0, entry.resolved_effort || settings.genai_reasoning_effort, null, (isInThinking && streaming) ? (entry.cognitive_state || '') : '', entry.prompt_progress || null);
+        const isSingleActive = allowActiveThinking && (isInThinking || entry.isInThinking) && (streaming || isTurnLive);
+        if ((isSingleActive || thinking) && !isProcessSection) {
+          sHtml += createThinkingBlockHTML(
+            thinking,
+            isSingleActive,
+            settings.glm47_support,
+            entry.thinking_time || 0,
+            entry.resolved_effort || settings.genai_reasoning_effort,
+            null,
+            isSingleActive ? (entry.cognitive_state || '') : '',
+            isSingleActive ? (entry.prompt_progress || null) : null,
+            thinkingElementId
+          );
         } else if (thinking && isProcessSection) {
           sHtml += createThinkingBlockHTML(thinking, false, settings.glm47_support, entry.thinking_time || 0, entry.resolved_effort || settings.genai_reasoning_effort);
         }
         sHtml += renderGenAIMarkdown(normalizedSectionText.substring(splitIdx + markerLength));
       } else {
-        if ((isInThinking || thinking) && !isProcessSection) {
-          sHtml += createThinkingBlockHTML(thinking, isInThinking && streaming, settings.glm47_support, entry.thinking_time || 0, entry.resolved_effort || settings.genai_reasoning_effort, null, (isInThinking && streaming) ? (entry.cognitive_state || '') : '', entry.prompt_progress || null);
-        } else if (thinking && isProcessSection) {
-          sHtml += createThinkingBlockHTML(thinking, false, settings.glm47_support, entry.thinking_time || 0, entry.resolved_effort || settings.genai_reasoning_effort);
+        if (!skipImplicitThinking) {
+          const isSingleActive = allowActiveThinking && (isInThinking || entry.isInThinking) && (streaming || isTurnLive);
+          if ((isSingleActive || thinking) && !isProcessSection) {
+            sHtml += createThinkingBlockHTML(
+              thinking,
+              isSingleActive,
+              settings.glm47_support,
+              entry.thinking_time || 0,
+              entry.resolved_effort || settings.genai_reasoning_effort,
+              null,
+              isSingleActive ? (entry.cognitive_state || '') : '',
+              isSingleActive ? (entry.prompt_progress || null) : null,
+              thinkingElementId
+            );
+          } else if (thinking && isProcessSection) {
+            sHtml += createThinkingBlockHTML(thinking, false, settings.glm47_support, entry.thinking_time || 0, entry.resolved_effort || settings.genai_reasoning_effort);
+          }
         }
         sHtml += renderGenAIMarkdown(normalizedSectionText);
       }
@@ -2298,7 +3008,7 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
       entry.tools.forEach((tool, idx) => {
         const marker = `[[GENAI_TOOL_${idx}]]`;
         if (tool.action && toolRegistry.isCognitiveCall(tool.action)) {
-          if (!isProcessSection && isGeneratingOrWorking) {
+          if (hideCognitiveWhenLive) {
             if (sHtml.includes(marker)) {
               sHtml = sHtml.split('<p>' + marker + '</p>').join('');
               sHtml = sHtml.split(marker).join('');
@@ -2315,7 +3025,7 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
         if (isContextTool) {
           const onceSweepStyle = DONE_TEXT_STYLE;
           const reqText = `${wrenchSvg}Context · Initiating access...`;
-          
+
           if (tool.state === 'working') {
             badgeHtml = `
               <div class="genai-inline-tool genai-tool-working" id="genai-tool-${idx}" style="margin: var(--space-1) 0;">
@@ -2350,10 +3060,10 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
             const anyWorking = associatedGroup.some(g => g.tool.state === 'working');
             const onceSweepStyle = DONE_TEXT_STYLE;
             const toolTitle = actionType === 'web_search' ? 'Web Search' : 'Web Fetch';
-            
+
             if (anyAwaiting) {
               const count = associatedGroup.length;
-              const text = actionType === 'web_search' 
+              const text = actionType === 'web_search'
                 ? `${wrenchSvg}${toolTitle} · AI wants to use web search for ${count} ${count === 1 ? 'query' : 'queries'}.`
                 : `${wrenchSvg}${toolTitle} · AI wants to read ${count} ${count === 1 ? 'webpage' : 'webpages'}.`;
               badgeHtml = `
@@ -2436,13 +3146,392 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
         sHtml = sHtml.split('<p>\n' + marker + '\n</p>').join(marker);
         sHtml = sHtml.split('<p>\r\n' + marker + '\r\n</p>').join(marker);
         sHtml = sHtml.replace(new RegExp('<p>\\s*' + marker.replace(/\[/g, '\\[').replace(/\]/g, '\\]') + '\\s*<\\/p>', 'g'), marker);
-        
+
         sHtml = sHtml.split(marker).join(badgeHtml);
       });
     }
 
     return sHtml;
   };
+
+  const morphdomOpts = (shouldAnimate) => ({
+    childrenOnly: true,
+    getNodeKey: (node) => node.id || node.dataset?.wordIndex || null,
+    onBeforeElUpdated: (from, to) => {
+      if (from.nodeName === 'THINKING-SNIPPETS' && to.nodeName === 'THINKING-SNIPPETS') {
+        if (to.hasAttribute('thoughts')) {
+          from.setAttribute('thoughts', to.getAttribute('thoughts'));
+        }
+        if (to.hasAttribute('effort')) {
+          from.setAttribute('effort', to.getAttribute('effort'));
+        }
+        if (to.hasAttribute('max-tokens')) {
+          from.setAttribute('max-tokens', to.getAttribute('max-tokens'));
+        }
+        if (to.hasAttribute('prompt-progress')) {
+          from.setAttribute('prompt-progress', to.getAttribute('prompt-progress'));
+        }
+        if (to.hasAttribute('cognitive-state')) {
+          const newCog = to.getAttribute('cognitive-state');
+          if (from.getAttribute('cognitive-state') !== newCog) {
+            from.setAttribute('cognitive-state', newCog);
+          }
+        } else if (from.hasAttribute('cognitive-state')) {
+          from.removeAttribute('cognitive-state');
+        }
+        return false;
+      }
+      if (from.classList && from.classList.contains('word-reveal') && from.classList.contains('revealed')) {
+        to.classList.add('revealed');
+      }
+      if (from.style && from.style.display === 'none' && to.style.display !== 'none') {
+        from.style.display = '';
+      }
+      if (from.classList && (from.classList.contains('genai-code-copy-btn') || from.classList.contains('genai-table-copy-btn')) && from.classList.contains('is-copied')) {
+        return false;
+      }
+      if (from.nodeName === 'TABLE') {
+        if (from.innerHTML !== to.innerHTML) {
+          from.innerHTML = to.innerHTML;
+        }
+        return false;
+      }
+      if (shouldAnimate) {
+        if (from.classList?.contains('diagonal-word') && from.style.animationDelay) {
+          to.style.animationDelay = from.style.animationDelay;
+        }
+        if (from.classList?.contains('diagonal-animated-paragraph') && from.classList.contains('animated-applied')) {
+          to.classList.add('animated-applied');
+        }
+      }
+      return true;
+    }
+  });
+
+  const isNewAnimation = settings.new_streaming_animation;
+  const streamingSpeed = settings.streaming_speed || 45;
+
+  const applyActiveContainerUpdate = (targetBubble, textCont, rawHtml, targetThinkingOnly, updateOpts = {}) => {
+    const {
+      skipResizeOverride = skipSmoothResize,
+      fromRect = null,
+      durationMs = null,
+    } = updateOpts;
+    let html = rawHtml;
+    textCont._latestEntry = entry;
+    if (!keepReveal) {
+      textCont._isStreaming = streaming;
+    }
+
+    if (isNewAnimation) {
+      if (streaming) {
+        if (!textCont._revealInterval) {
+          textCont._revealProgress = textCont._revealProgress || 0;
+          textCont._lastRevealTime = performance.now();
+          textCont.classList.remove('stream-finished');
+
+          const animateReveal = () => {
+            if (!textCont || !textCont.isConnected) {
+              if (textCont) {
+                textCont._revealInterval = null;
+                textCont._isFastForwarding = false;
+                if (textCont._onRevealFinish) {
+                  const onFinish = textCont._onRevealFinish;
+                  textCont._onRevealFinish = null;
+                  onFinish();
+                }
+              }
+              return;
+            }
+
+            const rawLimit = textCont._rawCharCount || 0;
+            const isCurrentlyStreaming = textCont._isStreaming;
+
+            const now = performance.now();
+            const deltaMs = now - textCont._lastRevealTime;
+            textCont._lastRevealTime = now;
+
+            let spd = streamingSpeed;
+            if (textCont._isFastForwarding) {
+              const remaining = Math.max(1, rawLimit - textCont._revealProgress);
+              spd = Math.max(1500, remaining / 0.22);
+            }
+            const charsToAdd = deltaMs * (spd / 1000);
+            const oldProgress = textCont._revealProgress;
+            textCont._revealProgress = Math.min(rawLimit, textCont._revealProgress + charsToAdd);
+
+            textCont.style.setProperty('--reveal-progress', textCont._revealProgress + 'ch');
+
+            if (Math.floor(textCont._revealProgress) > Math.floor(oldProgress)) {
+              const currentEntry = textCont._latestEntry || entry;
+              renderAssistantBubble(currentEntry, bubbleEl, { cursor: isCurrentlyStreaming, streaming: isCurrentlyStreaming, keepReveal: true });
+            }
+
+            if (isCurrentlyStreaming || textCont._revealProgress < rawLimit) {
+              textCont._revealInterval = requestAnimationFrame(animateReveal);
+            } else {
+              textCont.style.setProperty('--reveal-progress', (rawLimit + 20) + 'ch');
+              textCont.classList.add('stream-finished');
+              textCont.querySelectorAll('.word-reveal').forEach(span => span.classList.add('revealed'));
+              textCont._revealInterval = null;
+              textCont._isFastForwarding = false;
+
+              if (textCont._onRevealFinish) {
+                const onFinish = textCont._onRevealFinish;
+                textCont._onRevealFinish = null;
+                onFinish();
+              } else {
+                const currentEntry = textCont._latestEntry || entry;
+                renderAssistantBubble(currentEntry, bubbleEl, { cursor: false, streaming: false });
+                if (!isGenerating) {
+                  setGenAIActionState('send');
+                }
+              }
+            }
+          };
+
+          textCont._revealInterval = requestAnimationFrame(animateReveal);
+        }
+      } else if (!keepReveal) {
+        entry.streamFinished = true;
+        stopGenaiRevealLoop(textCont);
+        textCont._revealProgress = Math.max(textCont._revealProgress || 0, textCont._rawCharCount || 0);
+        textCont.classList.add('stream-finished');
+      }
+
+      if (streaming || keepReveal || textCont._revealInterval) {
+        html = wrapWordsInSpans(html, true, textCont._revealProgress || 0, streamingSpeed);
+        textCont._rawCharCount = wrapWordsInSpans.lastTotalChars || 0;
+      } else {
+        html = wrapWordsInSpans(html, true, Infinity, streamingSpeed);
+      }
+    }
+
+    const temp = document.createElement('div');
+    temp.className = 'genai-msg-text-container';
+    temp.innerHTML = html;
+
+    temp.querySelectorAll('p').forEach(p => {
+      const trimmed = p.innerHTML.replace(/&nbsp;/g, '').trim();
+      if (trimmed === '' || trimmed === '<br>') {
+        p.remove();
+      }
+    });
+
+    const shouldAnimate = streaming || animate;
+    if (shouldAnimate && !isNewAnimation) {
+      processGenaiBubbleDom(temp, streaming);
+    }
+
+    const commitDom = () => {
+      if (targetThinkingOnly) {
+        targetBubble.classList.add('thinking-only');
+      } else {
+        targetBubble.classList.remove('thinking-only');
+      }
+      morphdom(textCont, temp, morphdomOpts(shouldAnimate));
+    };
+
+    if (skipResizeOverride) {
+      commitDom();
+    } else {
+      smoothResize(targetBubble, commitDom, { fromRect, durationMs });
+    }
+
+    if (shouldAnimate) {
+      requestAnimationFrame(() => {
+        applyDiagonalAnimation(textCont);
+      });
+    }
+
+    bindGenAIInlineSuggestions(textCont);
+  };
+
+  // ── Live Multi-Step Mode: render each turn in its own separate bubble while working ──
+  const allSteps = parseGenAISteps(processedText, entry, { isInThinking, thinking });
+  const visibleLiveSteps = allSteps.filter((step, idx) => {
+    const isLast = idx === allSteps.length - 1;
+    // Keep cognitive-only steps seamless inside the thinking pill instead of creating an empty bubble
+    if (!isLast && step.isCognitiveOnly) return false;
+    return true;
+  });
+
+  const isLiveMultiStep = isTurnLive && (
+    visibleLiveSteps.length >= 2 ||
+    (visibleLiveSteps.length === 1 && visibleLiveSteps[0].hasVisibleTool && !visibleLiveSteps[0].isMonolithicOnly)
+  );
+
+  if (isLiveMultiStep) {
+    // Transition cleanly from single-bubble container into multi-step stack without shrinking to 0x0
+    let stackEl = bubbleEl.querySelector(':scope > .genai-multistep-stack');
+    let enteredFromSingleRect = null;
+    if (!stackEl) {
+      bubbleEl._smoothResizeCleanup?.(false);
+      const rawRect = bubbleEl.getBoundingClientRect();
+      if (rawRect.width > 1 && rawRect.height > 1) {
+        enteredFromSingleRect = { width: rawRect.width, height: rawRect.height };
+      }
+      const oldTextCont = bubbleEl.querySelector(':scope > .genai-msg-text-container');
+      stopGenaiRevealLoop(oldTextCont);
+      bubbleEl.innerHTML = `<div class="genai-multistep-stack"></div>`;
+      stackEl = bubbleEl.querySelector(':scope > .genai-multistep-stack');
+    }
+
+    bubbleEl.classList.add('is-multistep-live');
+    bubbleEl.classList.remove('thinking-only');
+    bubbleEl.style.width = '';
+    bubbleEl.style.height = '';
+    bubbleEl.style.minHeight = '';
+    bubbleEl.style.overflow = '';
+    bubbleEl.style.transition = '';
+
+    const activeIdx = visibleLiveSteps.length - 1;
+    const existingStepEls = Array.from(stackEl.querySelectorAll(':scope > .genai-step-bubble'));
+
+    // Remove excess step nodes if step count shrank (rare)
+    while (existingStepEls.length > visibleLiveSteps.length) {
+      const extra = existingStepEls.pop();
+      extra._cancelStepEnter?.();
+      extra._smoothResizeCleanup?.(false);
+      stopGenaiRevealLoop(extra.querySelector('.genai-msg-text-container'));
+      extra.remove();
+    }
+
+    for (let i = 0; i < visibleLiveSteps.length; i++) {
+      const step = visibleLiveSteps[i];
+      const isActiveStep = (i === activeIdx);
+      let stepEl = existingStepEls[i];
+      const isNewlyCreated = !stepEl;
+
+      if (!stepEl) {
+        stepEl = document.createElement('div');
+        stepEl.className = `genai-step-bubble ${isActiveStep ? 'is-step-active' : 'is-step-done'}`;
+        stepEl.dataset.stepIdx = String(i);
+        stepEl.innerHTML = isActiveStep
+          ? `<div class="genai-msg-text-container"></div>`
+          : `<div class="genai-step-bubble-inner"></div>`;
+        stackEl.appendChild(stepEl);
+      }
+
+      if (!isActiveStep) {
+        // Freeze completed prior step bubble in-place (preserving DOM & exact geometry -> 0px jump)
+        if (stepEl.classList.contains('is-step-active')) {
+          stepEl._cancelStepEnter?.();
+          stepEl._smoothResizeCleanup?.(true);
+          const oldTextCont = stepEl.querySelector(':scope > .genai-msg-text-container');
+          stopGenaiRevealLoop(oldTextCont);
+          stepEl.classList.remove('is-step-active', 'thinking-only');
+          stepEl.classList.add('is-step-done');
+          if (oldTextCont) {
+            oldTextCont.className = 'genai-step-bubble-inner';
+            oldTextCont.style.width = '';
+            oldTextCont.style.minWidth = '';
+            oldTextCont.style.maxWidth = '';
+            oldTextCont._latestEntry = null;
+            oldTextCont._onRevealFinish = null;
+            stepEl._lastRenderedHtml = null;
+          }
+        }
+
+        let innerEl = stepEl.querySelector(':scope > .genai-step-bubble-inner');
+        if (!innerEl) {
+          stepEl.innerHTML = `<div class="genai-step-bubble-inner"></div>`;
+          innerEl = stepEl.querySelector(':scope > .genai-step-bubble-inner');
+          stepEl._lastRenderedHtml = null;
+        }
+
+        const doneHtml = renderSectionHtml(step.sectionText, false, {
+          skipImplicitThinking: true,
+          allowActiveThinking: false,
+          thinkingElementId: i === 0 ? 'genai-thinking-snippets' : `genai-thinking-snippets-${i}`,
+          hideCognitiveWhenLive: true,
+        });
+
+        if (stepEl._lastRenderedHtml !== doneHtml) {
+          const tempDone = document.createElement('div');
+          tempDone.className = 'genai-step-bubble-inner';
+          tempDone.innerHTML = doneHtml;
+          tempDone.querySelectorAll('p').forEach(p => {
+            const trimmed = p.innerHTML.replace(/&nbsp;/g, '').trim();
+            if (trimmed === '' || trimmed === '<br>') p.remove();
+          });
+          morphdom(innerEl, tempDone, morphdomOpts(false));
+          stepEl._lastRenderedHtml = doneHtml;
+          bindGenAIInlineSuggestions(innerEl);
+        }
+      } else {
+        // Active bottom step bubble (streams thinking pill, preamble, tool call, or final answer)
+        stepEl.classList.remove('is-step-done');
+        stepEl.classList.add('is-step-active');
+
+        let textCont = stepEl.querySelector(':scope > .genai-msg-text-container');
+        if (!textCont) {
+          stepEl.innerHTML = `<div class="genai-msg-text-container"></div>`;
+          textCont = stepEl.querySelector(':scope > .genai-msg-text-container');
+        }
+
+        let activeHtml = renderSectionHtml(step.sectionText, false, {
+          skipImplicitThinking: true,
+          allowActiveThinking: true,
+          thinkingElementId: i === 0 ? 'genai-thinking-snippets' : `genai-thinking-snippets-${i}`,
+          hideCognitiveWhenLive: true,
+        });
+
+        const stepHasWorkingTool = step.toolIndices.some(tIdx => entry.tools?.[tIdx]?.state === 'working');
+        const stepHasVisibleTool = step.toolIndices.some(tIdx => {
+          const t = entry.tools?.[tIdx];
+          return t && !toolRegistry.isCognitiveCall(t.action) && !toolRegistry.isSilentCall(t.action);
+        });
+        const isCognitiveRunning = !!(entry.tools && entry.tools.some(t => t.state === 'working' && toolRegistry.isCognitiveCall(t.action)));
+        const activeHasThinkingPill = activeHtml.includes('<thinking-snippets') || activeHtml.includes('<glm-thinking-snippets');
+        const shouldShowStepPreemptive = (preemptiveWorking || !!entry._preemptiveToolWorking) && !isCognitiveRunning && !activeHasThinkingPill && !stepHasWorkingTool;
+
+        if (shouldShowStepPreemptive) {
+          const nextIdx = entry.tools ? entry.tools.length : 0;
+          activeHtml += `<div class="genai-inline-tool genai-tool-working" id="genai-tool-${nextIdx}"><span class="genai-working-text">Working...</span></div>`;
+        }
+
+        const shouldShowWorking = preemptiveWorking || !!entry._preemptiveToolWorking || stepHasWorkingTool;
+        const showCursor = cursor && !shouldShowWorking && !activeHasThinkingPill;
+        if (showCursor) {
+          activeHtml = injectCursor(activeHtml);
+        }
+
+        const activeStepIsThinkingOnly = !step.hasVisibleText && !stepHasVisibleTool && !shouldShowStepPreemptive;
+        const shouldLiquidUnfold = isNewlyCreated && i > 0;
+        const singleToStepRect = (isNewlyCreated && i === 0 && enteredFromSingleRect) ? enteredFromSingleRect : null;
+
+        applyActiveContainerUpdate(stepEl, textCont, activeHtml, activeStepIsThinkingOnly, {
+          skipResizeOverride: shouldLiquidUnfold ? true : skipSmoothResize,
+          fromRect: singleToStepRect,
+          durationMs: singleToStepRect ? 320 : null,
+        });
+
+        if (shouldLiquidUnfold) {
+          animateStepBubbleEntrance(stepEl, stackEl);
+        }
+      }
+    }
+    return;
+  }
+
+  // ── Standard / Single-Bubble / Final-Collapsed Mode ──
+  if (bubbleEl.classList.contains('is-multistep-live')) {
+    bubbleEl.querySelectorAll('.genai-msg-text-container').forEach(stopGenaiRevealLoop);
+    bubbleEl.style.transition = 'none';
+    bubbleEl.classList.remove('is-multistep-live');
+    bubbleEl.innerHTML = `<div class="genai-msg-text-container"></div>`;
+    void bubbleEl.offsetWidth;
+    requestAnimationFrame(() => {
+      if (bubbleEl.isConnected) bubbleEl.style.transition = '';
+    });
+  }
+
+  let textCont = bubbleEl.querySelector(':scope > .genai-msg-text-container');
+  if (!textCont) {
+    bubbleEl.innerHTML = `<div class="genai-msg-text-container"></div>`;
+    textCont = bubbleEl.querySelector(':scope > .genai-msg-text-container');
+  }
 
   let lastMarkerEnd = -1;
   if (entry.tools && entry.tools.length > 0) {
@@ -2465,12 +3554,32 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
   }
 
   let html = '';
-  const hasAnyTools = entry.tools && entry.tools.length > 0;
+  const hasAnyTools = !!(entry.tools && entry.tools.length > 0);
   const finalText = lastMarkerEnd !== -1 ? processedText.substring(lastMarkerEnd).trim() : '';
-  if (!isGeneratingOrWorking && lastMarkerEnd !== -1 && finalText && (hasAnyTools || (entry.thinking_blocks && entry.thinking_blocks.length > 1))) {
-    const processText = processedText.substring(0, lastMarkerEnd);
 
-    const processHtml = renderSectionHtml(processText, true);
+  if (!isTurnLive && lastMarkerEnd !== -1 && finalText && (hasAnyTools || (entry.thinking_blocks && entry.thinking_blocks.length > 1))) {
+    const processText = processedText.substring(0, lastMarkerEnd);
+    const processSteps = parseGenAISteps(processText, entry, { isInThinking: false, thinking });
+    const renderedStepCards = [];
+    let visibleStepCount = 0;
+
+    for (let sIdx = 0; sIdx < processSteps.length; sIdx++) {
+      const pStep = processSteps[sIdx];
+      const stepHtml = renderSectionHtml(pStep.sectionText, true, {
+        skipImplicitThinking: true,
+        allowActiveThinking: false,
+        hideCognitiveWhenLive: false,
+      }).trim();
+      if (stepHtml) {
+        if (pStep.hasVisibleText || pStep.hasVisibleTool) visibleStepCount++;
+        renderedStepCards.push(stepHtml);
+      }
+    }
+
+    const processHtml = renderedStepCards.length > 1
+      ? renderedStepCards.map(cardHtml => `<div class="genai-collapsed-step-card">${cardHtml}</div>`).join('')
+      : (renderedStepCards[0] || renderSectionHtml(processText, true));
+
     let finalHtml = renderGenAIMarkdown(finalText);
     suggestData.forEach((data, idx) => {
       const token = `@@GENAI_INLINE_SUGGEST_PLACEHOLDER_${idx}@@`;
@@ -2479,316 +3588,46 @@ function renderAssistantBubble(entry, bubbleEl, { cursor = false, preemptiveWork
       finalHtml = finalHtml.split(token).join(spanHtml);
     });
 
-    const totalSeconds = (entry.thinking_time_blocks && entry.thinking_time_blocks.length > 0)
-      ? entry.thinking_time_blocks.reduce((a, b) => a + (b || 0), 0)
-      : (entry.thinking_time || 0);
+    const doneHeaderText = computeGenAIDoneHeaderText(entry, visibleStepCount);
 
-    let doneHeaderText = 'Done';
-    if (totalSeconds >= 5) {
-      doneHeaderText = `Done for ${totalSeconds}s`;
-    } else if (totalSeconds > 0) {
-      doneHeaderText = `Done for a few seconds`;
-    } else {
-      doneHeaderText = `Done`;
-    }
-
-    if (entry.tools && entry.tools.some(t => toolRegistry.isCognitiveCall(t.action))) {
-      doneHeaderText += ' · Used memory';
-    }
-
+    const animClass = animateHeaderIn ? ' genai-done-header-enter' : '';
     const wrappedProcess = `
-      <div class="thinking-inline system-timeline-item" style="margin-bottom: var(--space-2);">
-        <div class="thinking-inline-header thinking-toggle-header" onclick="this.closest('.thinking-inline').classList.toggle('thinking-expanded')">
+      <div class="thinking-inline system-timeline-item genai-collapsed-steps${animClass}" style="margin-bottom: var(--space-2);">
+        <div class="thinking-inline-header thinking-toggle-header" onclick="event.stopPropagation(); this.closest('.thinking-inline').classList.toggle('thinking-expanded')">
           <span class="thinking-done-text">${escapeHtml(doneHeaderText)}</span>
         </div>
         <div class="thinking-inline-content" style="white-space: normal;">
-          ${processHtml}
+          <div class="genai-collapsed-steps-inner">
+            ${processHtml}
+          </div>
         </div>
       </div>
     `;
 
     html = wrappedProcess + (finalHtml ? '<div class="genai-final-response">' + finalHtml + '</div>' : '');
   } else {
-    html = renderSectionHtml(processedText, false);
+    html = renderSectionHtml(processedText, false, {
+      skipImplicitThinking: false,
+      allowActiveThinking: true,
+      thinkingElementId: 'genai-thinking-snippets',
+      hideCognitiveWhenLive: isGeneratingOrWorking,
+    });
   }
 
-  const shouldShowWorking = preemptiveWorking || hasWorkingTool;
-  const showCursor = cursor && !shouldShowWorking;
-
-  const isCognitiveRunning = entry.tools && entry.tools.some(t => t.state === 'working' && toolRegistry.isCognitiveCall(t.action));
-  const hasThinkingPill = entry.isInThinking || (entry.thinking_blocks && entry.thinking_blocks.length > 0) || entry.thinking;
-  if (preemptiveWorking && !isCognitiveRunning && !hasThinkingPill) {
+  const shouldShowWorking = preemptiveWorking || !!entry._preemptiveToolWorking || hasWorkingTool;
+  const isCognitiveRunning = !!(entry.tools && entry.tools.some(t => t.state === 'working' && toolRegistry.isCognitiveCall(t.action)));
+  const hasActiveThinkingPill = html.includes('<thinking-snippets') || html.includes('<glm-thinking-snippets');
+  if ((preemptiveWorking || !!entry._preemptiveToolWorking) && !isCognitiveRunning && !hasActiveThinkingPill && !hasWorkingTool) {
     const nextIdx = entry.tools ? entry.tools.length : 0;
     html += `<div class="genai-inline-tool genai-tool-working" id="genai-tool-${nextIdx}"><span class="genai-working-text">Working...</span></div>`;
   }
 
+  const showCursor = cursor && !shouldShowWorking && !hasActiveThinkingPill;
   if (showCursor) {
     html = injectCursor(html);
   }
 
-  const isNewAnimation = settings.new_streaming_animation;
-  const streamingSpeed = settings.streaming_speed || 45;
-
-  if (isNewAnimation) {
-    if (streaming) {
-      if (!textCont._revealInterval) {
-        textCont._revealProgress = textCont._revealProgress || 0;
-        textCont._lastRevealTime = performance.now();
-
-        // Remove stream-finished class for continuation after web search / tool call
-        // so new word-reveal spans animate correctly.
-        // Do NOT reset _rawCharCount — the loop continues while isCurrentlyStreaming=true,
-        // and _rawCharCount gets updated to the real value on the first rendered frame.
-        textCont.classList.remove('stream-finished');
-
-        const animateReveal = () => {
-          if (!textCont || !textCont.isConnected) {
-            if (textCont) {
-              textCont._revealInterval = null;
-              textCont._isFastForwarding = false;
-              if (textCont._onRevealFinish) {
-                const onFinish = textCont._onRevealFinish;
-                textCont._onRevealFinish = null;
-                onFinish();
-              }
-            }
-            return;
-          }
-
-          const rawLimit = textCont._rawCharCount || 0;
-          const isCurrentlyStreaming = textCont._isStreaming;
-
-          const now = performance.now();
-          const deltaMs = now - textCont._lastRevealTime;
-          textCont._lastRevealTime = now;
-
-          let spd = streamingSpeed;
-          if (textCont._isFastForwarding) {
-            const remaining = Math.max(1, rawLimit - textCont._revealProgress);
-            spd = Math.max(1500, remaining / 0.22);
-          }
-          const charsToAdd = deltaMs * (spd / 1000);
-          const oldProgress = textCont._revealProgress;
-          textCont._revealProgress = Math.min(rawLimit, textCont._revealProgress + charsToAdd);
-
-          textCont.style.setProperty('--reveal-progress', textCont._revealProgress + 'ch');
-
-          if (Math.floor(textCont._revealProgress) > Math.floor(oldProgress)) {
-            const currentEntry = textCont._latestEntry || entry;
-            renderAssistantBubble(currentEntry, bubbleEl, { cursor: isCurrentlyStreaming, streaming: isCurrentlyStreaming, keepReveal: true });
-          }
-
-          if (isCurrentlyStreaming || textCont._revealProgress < rawLimit) {
-            textCont._revealInterval = requestAnimationFrame(animateReveal);
-          } else {
-            textCont.style.setProperty('--reveal-progress', (rawLimit + 20) + 'ch');
-            textCont.classList.add('stream-finished');
-            const revealSpans = textCont.querySelectorAll('.word-reveal');
-            revealSpans.forEach(span => span.classList.add('revealed'));
-            textCont._revealInterval = null;
-            textCont._isFastForwarding = false;
-            
-            // Re-render final state to restore normal HTML
-            const currentEntry = textCont._latestEntry || entry;
-            renderAssistantBubble(currentEntry, bubbleEl, { cursor: false, streaming: false });
-            if (textCont._onRevealFinish) {
-              const onFinish = textCont._onRevealFinish;
-              textCont._onRevealFinish = null;
-              onFinish();
-            } else if (!isGenerating) {
-              setGenAIActionState('send');
-            }
-          }
-        };
-
-        textCont._revealInterval = requestAnimationFrame(animateReveal);
-      }
-    } else if (!keepReveal) {
-      entry.streamFinished = true;
-      if (textCont._revealInterval) {
-        cancelAnimationFrame(textCont._revealInterval);
-        textCont._revealInterval = null;
-      }
-      textCont._isFastForwarding = false;
-    }
-
-    if (streaming || keepReveal || textCont._revealInterval) {
-      html = wrapWordsInSpans(html, true, textCont._revealProgress || 0, streamingSpeed);
-      textCont._rawCharCount = wrapWordsInSpans.lastTotalChars || 0;
-    } else {
-      html = wrapWordsInSpans(html, true, Infinity, streamingSpeed);
-    }
-  }
-
-  const temp = document.createElement('div');
-  temp.className = 'genai-msg-text-container';
-  temp.innerHTML = html;
-
-  // Remove empty paragraphs to avoid extra blank lines
-  temp.querySelectorAll('p').forEach(p => {
-    const trimmed = p.innerHTML.replace(/&nbsp;/g, '').trim();
-    if (trimmed === '' || trimmed === '<br>') {
-      p.remove();
-    }
-  });
-
-  const shouldAnimate = streaming || animate;
-
-  if (shouldAnimate && !isNewAnimation) {
-    // Apply custom GenAI animations and paragraph buffering
-    processGenaiBubbleDom(temp, streaming);
-  }
-
-  smoothResize(bubbleEl, () => {
-    if (isThinkingOnly) {
-      if (bubbleEl) bubbleEl.classList.add('thinking-only');
-    } else {
-      if (bubbleEl) {
-        bubbleEl.classList.remove('thinking-only');
-      }
-    }
-    
-    morphdom(textCont, temp, {
-      childrenOnly: true,
-      getNodeKey: (node) => node.id || node.dataset?.wordIndex || null,
-      onBeforeElUpdated: (from, to) => {
-        if (from.nodeName === 'THINKING-SNIPPETS') {
-          if (to.hasAttribute('thoughts')) {
-            from.setAttribute('thoughts', to.getAttribute('thoughts'));
-          }
-          if (to.hasAttribute('effort')) {
-            from.setAttribute('effort', to.getAttribute('effort'));
-          }
-          if (to.hasAttribute('max-tokens')) {
-            from.setAttribute('max-tokens', to.getAttribute('max-tokens'));
-          }
-          if (to.hasAttribute('prompt-progress')) {
-            from.setAttribute('prompt-progress', to.getAttribute('prompt-progress'));
-          }
-          if (to.hasAttribute('cognitive-state')) {
-            const newCog = to.getAttribute('cognitive-state');
-            if (from.getAttribute('cognitive-state') !== newCog) {
-              from.setAttribute('cognitive-state', newCog);
-            }
-          } else if (from.hasAttribute('cognitive-state')) {
-            from.removeAttribute('cognitive-state');
-          }
-          return false;
-        }
-        if (from.classList && from.classList.contains('word-reveal') && from.classList.contains('revealed')) {
-          to.classList.add('revealed');
-        }
-        // Force clearing of display: none style when elements should no longer be hidden
-        if (from.style && from.style.display === 'none' && to.style.display !== 'none') {
-          from.style.display = '';
-        }
-        // Preserve active copy-confirmation state on code/table copy buttons during morphdom updates
-        if (from.classList && (from.classList.contains('genai-code-copy-btn') || from.classList.contains('genai-table-copy-btn')) && from.classList.contains('is-copied')) {
-          return false;
-        }
-        // For table elements: replace innerHTML directly to avoid morphdom
-        // re-creating table rows which have no node keys, causing flicker/disappearance
-        if (from.nodeName === 'TABLE') {
-          if (from.innerHTML !== to.innerHTML) {
-            from.innerHTML = to.innerHTML;
-          }
-          return false;
-        }
-        if (shouldAnimate) {
-          if (from.classList?.contains('diagonal-word') && from.style.animationDelay) {
-            to.style.animationDelay = from.style.animationDelay;
-          }
-          if (from.classList?.contains('diagonal-animated-paragraph') && from.classList.contains('animated-applied')) {
-            to.classList.add('animated-applied');
-          }
-        }
-        return true;
-      }
-    });
-  });
-
-  if (shouldAnimate) {
-    // Calculate layout delay offsets for diagonal entrance
-    requestAnimationFrame(() => {
-      applyDiagonalAnimation(textCont);
-    });
-  }
-
-
-
-  // Attach click listeners to GenAI inline suggestion texts
-  textCont.querySelectorAll('.genai-inline-text-suggest').forEach(btn => {
-    if (btn._listenerBound) return;
-    btn._listenerBound = true;
-    btn.addEventListener('click', () => {
-      const msg = btn.getAttribute('data-message');
-      const settings = settingsStore.get();
-      const target = !settings.genai_duo_suggestions ? 'genai' : (btn.getAttribute('data-target') || 'character');
-      if (msg) {
-        if (target === 'genai') {
-          // ── GenAI Chat Flow (Dynamic Bubble Creation + Flight) ──
-          btn.style.pointerEvents = 'none';
-          btn.style.opacity = '0.5';
-
-          // 1. Create a user entry with pending flight flag
-          messagesEl.querySelector('.genai-empty-state')?.remove();
-          let suggestMsg = msg;
-          const saveInfo = getLastMemorySaveInfo();
-          if (saveInfo && saveInfo.countAfter === 4) {
-            suggestMsg = `${SMART_CONTEXT_REMINDER_NOTE}\n\n${suggestMsg}`;
-          }
-
-          const userEntry = { 
-            role: 'user', 
-            content: suggestMsg, 
-            timestamp: new Date().toISOString(), 
-            isPendingFlight: true 
-          };
-          collapseTrailingBtwElements(messagesEl, {
-            btwSelector: '.genai-msg.genai-btw-msg',
-            toggleClass: 'genai-btw-collapse-toggle',
-            groupClass: 'genai-btw-branch-group',
-            userSelector: '.genai-msg.genai-user',
-          });
-          genaiHistory.push(userEntry);
-          saveHistory();
-
-          // 2. Append empty pending bubble to chat viewport
-          const msgEl = appendMsgEl(userEntry);
-          scrollToBottom();
-          const destBubble = msgEl.querySelector('.genai-msg-bubble');
-
-          // 3. Animate flight from button to destination bubble!
-          animateFlyingText(btn, btn.textContent.trim(), destBubble, () => {
-            // 4. Reveal bubble: remove pending class
-            msgEl.classList.remove('pending-flight');
-            
-            // Apply reveal animation to the text container
-            destBubble.classList.add('reveal-text-anim');
-            
-            // 5. Send message and start streaming GenAI response after transition
-            setTimeout(async () => {
-              destBubble.classList.remove('reveal-text-anim');
-              delete userEntry.isPendingFlight;
-              saveHistory();
-              await streamGenAI();
-            }, 750);
-          });
-        } else {
-          // ── Main Chat Flow: Fly to main chat input area ──
-          const destEl = document.querySelector('#chat-input') || document.getElementById('btn-send') || document.body;
-          btn.style.pointerEvents = 'none';
-          btn.style.opacity = '0.5';
-
-          animateFlyingText(btn, btn.textContent.trim(), destEl, () => {
-            window.dispatchEvent(new CustomEvent('genai-send-chat-message', {
-              detail: { content: msg }
-            }));
-          });
-        }
-      }
-    });
-  });
+  applyActiveContainerUpdate(bubbleEl, textCont, html, isThinkingOnly);
 }
 
 function renderMemoryListCardHtml(data) {
@@ -3631,8 +4470,30 @@ function updateGenAIFeaturesPodWidth() {
   if (!pod || !inner) return;
 
   const style = getComputedStyle(pod);
-  const horizontalPadding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-  const measuredWidth = Math.ceil(inner.scrollWidth + horizontalPadding);
+  const horizontalInset =
+    (parseFloat(style.paddingLeft) || 0) +
+    (parseFloat(style.paddingRight) || 0) +
+    (parseFloat(style.borderLeftWidth) || 0) +
+    (parseFloat(style.borderRightWidth) || 0);
+
+  // Measure visible in-flow children so open position:absolute dropdowns never inflate scrollWidth
+  const innerStyle = getComputedStyle(inner);
+  const gap = parseFloat(innerStyle.columnGap || innerStyle.gap) || 0;
+  let contentWidth = 0;
+  let visibleCount = 0;
+  for (const child of inner.children) {
+    const cs = getComputedStyle(child);
+    if (cs.display === 'none' || cs.position === 'absolute' || cs.position === 'fixed') continue;
+    const childWidth = child.classList.contains('thinking-effort-wrapper')
+      ? child.getBoundingClientRect().width
+      : Math.max(child.getBoundingClientRect().width, child.scrollWidth);
+    if (childWidth <= 0) continue;
+    contentWidth += childWidth + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0);
+    visibleCount++;
+  }
+  if (visibleCount > 1) contentWidth += gap * (visibleCount - 1);
+
+  const measuredWidth = Math.ceil(contentWidth + horizontalInset);
   pod.style.setProperty('--features-pod-width', `${measuredWidth}px`);
 }
 window.updateGenAIFeaturesPodWidth = updateGenAIFeaturesPodWidth;
@@ -3964,8 +4825,10 @@ function enterGenaiEditMode(entry, el) {
   const bodyEl = el.querySelector('.genai-msg-body');
   const footerEl = el.querySelector('.genai-msg-footer');
   if (!bubbleEl || !bodyEl || !footerEl) return;
+  bubbleEl._cancelStepCollapse?.();
 
-  // Close any open rewrite dropdown inside this message
+  // Close any open rewrite dropdown inside this message (including portaled menu)
+  closeActiveRewriteDropdown();
   el.querySelectorAll('.genai-rewrite-dropdown:not(.hidden)').forEach(d => {
     d.classList.add('hidden');
     d.closest('.genai-rewrite-wrapper')?.classList.remove('is-open');
@@ -4133,6 +4996,7 @@ function enterGenaiEditMode(entry, el) {
       : trimmed;
 
     entry.content = updatedContent;
+    syncGenaiActiveSwipe(entry);
     saveHistory();
 
     finishExitWithAnimation(() => {
@@ -4188,7 +5052,8 @@ function deleteGenaiMessage(entry, el) {
   if (el && el.isConnected) {
     const btwGroup = el.closest('.genai-btw-branch-group');
 
-    // Close any open rewrite dropdown inside this message
+    // Close any open rewrite dropdown inside this message (including portaled menu)
+    closeActiveRewriteDropdown();
     el.querySelectorAll('.genai-rewrite-dropdown:not(.hidden)').forEach(d => {
       d.classList.add('hidden');
       d.closest('.genai-rewrite-wrapper')?.classList.remove('is-open');
@@ -4378,7 +5243,7 @@ function showGenAiLengthLimitNotice(entry, msgElement) {
   });
 
   const bodyEl = msgElement.querySelector('.genai-msg-body');
-  const footerEl = msgElement.querySelector('.genai-msg-footer');
+  const footerEl = msgElement.querySelector('.genai-msg-footer-row') || msgElement.querySelector('.genai-msg-footer');
   if (bodyEl && footerEl) {
     bodyEl.insertBefore(notice, footerEl);
   } else if (bodyEl) {
@@ -4471,6 +5336,7 @@ async function continueGenAIMessage(entry, el) {
     abortController = null;
     el.classList.remove('generating');
     renderAssistantBubble(entry, bubbleEl, { cursor: false, streaming: false });
+    syncGenaiActiveSwipe(entry);
     setGenAIActionState('send');
     saveHistory();
 
@@ -4482,6 +5348,337 @@ async function continueGenAIMessage(entry, el) {
 
 const GENAI_BTW_OFF_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="genai-action-icon"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`;
 const GENAI_BTW_RESTORE_ICON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="genai-action-icon"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>`;
+
+function closeActiveRewriteDropdown() {
+  if (!activeRewriteMenu) return;
+  const { dropdown, wrapper, actionsCloud, footerEl } = activeRewriteMenu;
+  activeRewriteMenu = null;
+  if (dropdown) {
+    dropdown.classList.add('hidden');
+    dropdown.classList.remove('is-below');
+    dropdown.style.left = '';
+    dropdown.style.top = '';
+    dropdown.style.bottom = '';
+    if (wrapper && wrapper.isConnected && dropdown.parentNode !== wrapper) {
+      wrapper.appendChild(dropdown);
+    } else if (dropdown.parentNode === document.body) {
+      dropdown.remove();
+    }
+  }
+  wrapper?.classList.remove('is-open');
+  actionsCloud?.classList.remove('is-open');
+  if (actionsCloud && !footerEl?.matches(':hover')) {
+    actionsCloud.classList.remove('is-expanded');
+  }
+}
+
+function openRewriteDropdown(rewriteBtn, rewriteWrapper, rewriteDropdown, actionsCloud, footerEl) {
+  closeActiveRewriteDropdown();
+  if (!rewriteBtn || !rewriteDropdown) return;
+
+  // Portal dropdown to document.body so ancestor overflow/backdrop-filter never clip or blur-trap it
+  document.body.appendChild(rewriteDropdown);
+  rewriteDropdown.classList.remove('hidden', 'is-below');
+  rewriteDropdown.style.left = '0px';
+  rewriteDropdown.style.top = '0px';
+  rewriteDropdown.style.bottom = 'auto';
+
+  const anchorRect = rewriteBtn.getBoundingClientRect();
+  const menuRect = rewriteDropdown.getBoundingClientRect();
+  const gap = 8;
+  const margin = 8;
+
+  let left = anchorRect.left;
+  if (left + menuRect.width > window.innerWidth - margin) {
+    left = window.innerWidth - margin - menuRect.width;
+  }
+  if (left < margin) left = margin;
+
+  let top = anchorRect.top - gap - menuRect.height;
+  let isBelow = false;
+  if (top < margin) {
+    top = Math.min(window.innerHeight - margin - menuRect.height, anchorRect.bottom + gap);
+    isBelow = true;
+  }
+
+  rewriteDropdown.style.left = `${Math.round(left)}px`;
+  rewriteDropdown.style.top = `${Math.round(Math.max(margin, top))}px`;
+  rewriteDropdown.classList.toggle('is-below', isBelow);
+
+  rewriteWrapper?.classList.add('is-open');
+  actionsCloud?.classList.add('is-open', 'is-expanded');
+
+  activeRewriteMenu = { dropdown: rewriteDropdown, wrapper: rewriteWrapper, actionsCloud, footerEl, anchorBtn: rewriteBtn };
+}
+
+function cloneGenaiToolsForSwipe(tools) {
+  if (!Array.isArray(tools) || tools.length === 0) return [];
+  return tools.map(t => {
+    const cloned = {
+      action: t?.action ? JSON.parse(JSON.stringify(t.action)) : t?.action,
+      state: t?.state,
+      result: t?.result !== undefined ? JSON.parse(JSON.stringify(t.result)) : t?.result,
+    };
+    if (t?.call_id) cloned.call_id = t.call_id;
+    if (t?.batch_id) cloned.batch_id = t.batch_id;
+    if (Number.isInteger(t?.step_idx)) cloned.step_idx = t.step_idx;
+    if (t?.renderResult) cloned.renderResult = t.renderResult;
+    return cloned;
+  });
+}
+
+function extractGenaiSwipeSnapshot(entry) {
+  return {
+    content: entry?.content ?? '',
+    thinking: entry?.thinking ?? null,
+    thinking_blocks: Array.isArray(entry?.thinking_blocks) ? [...entry.thinking_blocks] : [],
+    thinking_time: entry?.thinking_time || 0,
+    thinking_time_blocks: Array.isArray(entry?.thinking_time_blocks) ? [...entry.thinking_time_blocks] : [],
+    tools: cloneGenaiToolsForSwipe(entry?.tools),
+    finish_reason: entry?.finish_reason ?? null,
+    resolved_effort: entry?.resolved_effort ?? null,
+    timestamp: entry?.timestamp || new Date().toISOString(),
+  };
+}
+
+function applyGenaiSwipeSnapshot(entry, snap) {
+  if (!entry || !snap) return;
+  entry.content = snap.content ?? '';
+  entry.thinking = snap.thinking ?? null;
+  entry.thinking_blocks = Array.isArray(snap.thinking_blocks) ? [...snap.thinking_blocks] : [];
+  entry.thinking_time = snap.thinking_time || 0;
+  entry.thinking_time_blocks = Array.isArray(snap.thinking_time_blocks) ? [...snap.thinking_time_blocks] : [];
+  entry.tools = cloneGenaiToolsForSwipe(snap.tools);
+  if (snap.finish_reason) {
+    entry.finish_reason = snap.finish_reason;
+  } else {
+    delete entry.finish_reason;
+  }
+  if (snap.resolved_effort) {
+    entry.resolved_effort = snap.resolved_effort;
+  } else {
+    delete entry.resolved_effort;
+  }
+  delete entry.cognitive_state;
+  delete entry.prompt_progress;
+  delete entry.isInThinking;
+  if (snap.timestamp) entry.timestamp = snap.timestamp;
+}
+
+function syncGenaiActiveSwipe(entry) {
+  if (!entry || !Array.isArray(entry.swipes) || entry.swipes.length === 0) return;
+  const idx = Number.isInteger(entry.swipe_index) ? entry.swipe_index : entry.swipes.length - 1;
+  if (idx < 0 || idx >= entry.swipes.length) return;
+  entry.swipes[idx] = extractGenaiSwipeSnapshot(entry);
+}
+
+function renderGenaiSwipeControls(msgEl, entry, { isStreaming = false } = {}) {
+  const rowEl = msgEl?.querySelector('.genai-msg-footer-row');
+  if (!rowEl) return;
+
+  const existing = rowEl.querySelector('.genai-msg-swipe-controls');
+  const shouldShow = !entry.isBtw && entry.role === 'assistant' && Array.isArray(entry.swipes) && entry.swipes.length > 1;
+
+  if (!shouldShow) {
+    existing?.remove();
+    return;
+  }
+
+  const total = entry.swipes.length;
+  const current = Math.max(0, Math.min(Number.isInteger(entry.swipe_index) ? entry.swipe_index : total - 1, total - 1));
+  const atStart = current <= 0;
+  const atEnd = current >= total - 1;
+
+  let controls = existing;
+  if (!controls) {
+    controls = document.createElement('div');
+    controls.className = 'genai-msg-swipe-controls';
+    controls.innerHTML = `
+      <button class="btn-genai-msg-swipe btn-genai-msg-swipe-prev" type="button" aria-label="Previous version" data-custom-tooltip="Previous version" data-tooltip-delay="1200">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+      </button>
+      <span class="genai-msg-swipe-counter"></span>
+      <button class="btn-genai-msg-swipe btn-genai-msg-swipe-next" type="button" aria-label="Next version" data-custom-tooltip="Next version" data-tooltip-delay="1200">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+      </button>
+    `;
+    controls.querySelector('.btn-genai-msg-swipe-prev')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchGenaiMessageSwipe(entry, msgEl, -1);
+    });
+    controls.querySelector('.btn-genai-msg-swipe-next')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchGenaiMessageSwipe(entry, msgEl, 1);
+    });
+    rowEl.appendChild(controls);
+  }
+
+  controls.classList.toggle('is-streaming', isStreaming);
+  const counterEl = controls.querySelector('.genai-msg-swipe-counter');
+  if (counterEl) counterEl.textContent = `${current + 1} / ${total}`;
+
+  const prevBtn = controls.querySelector('.btn-genai-msg-swipe-prev');
+  const nextBtn = controls.querySelector('.btn-genai-msg-swipe-next');
+  if (prevBtn) prevBtn.disabled = isStreaming || atStart;
+  if (nextBtn) nextBtn.disabled = isStreaming || atEnd;
+}
+
+function updateGenaiTimestampEl(msgEl, timestamp) {
+  const timeEl = msgEl?.querySelector('.genai-msg-time');
+  if (timeEl && timestamp) {
+    timeEl.dataset.timestamp = timestamp;
+    timeEl.setAttribute('data-custom-tooltip', formatExactTime(timestamp));
+    timeEl.textContent = formatTime(timestamp);
+  }
+}
+
+function restorePreviousGenaiSwipe(retryCtx) {
+  if (!retryCtx?.entry || !Array.isArray(retryCtx.entry.swipes)) return false;
+  const { entry, el, bubbleEl, previousSwipeIndex } = retryCtx;
+  entry.swipes.pop();
+  const restoreIdx = Math.max(0, Math.min(previousSwipeIndex, entry.swipes.length - 1));
+  const restoredSnap = entry.swipes[restoreIdx];
+  if (restoredSnap) {
+    entry.swipe_index = restoreIdx;
+    applyGenaiSwipeSnapshot(entry, restoredSnap);
+  }
+  if (entry.swipes.length <= 1) {
+    delete entry.swipes;
+    delete entry.swipe_index;
+  }
+  if (bubbleEl) {
+    bubbleEl._cancelStepCollapse?.();
+    bubbleEl.classList.remove('thinking-only', 'is-multistep-live');
+    bubbleEl.style.width = '';
+    bubbleEl.style.height = '';
+    bubbleEl.style.minHeight = '';
+    renderAssistantBubble(entry, bubbleEl, { cursor: false, streaming: false });
+  }
+  el?.classList.remove('generating');
+  updateGenaiTimestampEl(el, entry.timestamp);
+  renderGenaiSwipeControls(el, entry, { isStreaming: false });
+  el?.querySelectorAll('.length-limit-notice').forEach(n => n.remove());
+  if (entry.finish_reason === 'length' && genaiHistory[genaiHistory.length - 1] === entry) {
+    showGenAiLengthLimitNotice(entry, el);
+  }
+  saveHistory();
+  return true;
+}
+
+function switchGenaiMessageSwipe(entry, msgEl, direction) {
+  if (!entry || !msgEl || isGenerating) return;
+  if (!Array.isArray(entry.swipes) || entry.swipes.length <= 1) return;
+
+  const currentIdx = Number.isInteger(entry.swipe_index) ? entry.swipe_index : entry.swipes.length - 1;
+  const nextIdx = currentIdx + direction;
+  if (nextIdx < 0 || nextIdx >= entry.swipes.length) return;
+
+  document.getElementById('global-custom-tooltip')?.classList.add('hidden');
+  closeActiveRewriteDropdown();
+
+  syncGenaiActiveSwipe(entry);
+  entry.swipe_index = nextIdx;
+  applyGenaiSwipeSnapshot(entry, entry.swipes[nextIdx]);
+
+  const bubbleEl = msgEl.querySelector('.genai-msg-bubble');
+  if (bubbleEl) {
+    bubbleEl._cancelStepCollapse?.();
+    const swapClass = direction < 0 ? 'genai-swipe-swap-prev' : 'genai-swipe-swap-next';
+    const updateDom = () => {
+      renderAssistantBubble(entry, bubbleEl, { cursor: false, streaming: false });
+      bubbleEl.classList.remove('genai-swipe-swap-prev', 'genai-swipe-swap-next');
+      void bubbleEl.offsetWidth;
+      bubbleEl.classList.add(swapClass);
+      clearTimeout(bubbleEl._swipeSwapTimer);
+      bubbleEl._swipeSwapTimer = setTimeout(() => {
+        bubbleEl.classList.remove('genai-swipe-swap-prev', 'genai-swipe-swap-next');
+      }, 260);
+    };
+    bubbleEl.classList.remove('thinking-only', 'is-multistep-live');
+    smoothResize(bubbleEl, updateDom);
+  }
+
+  updateGenaiTimestampEl(msgEl, entry.timestamp);
+
+  msgEl.querySelectorAll('.length-limit-notice').forEach(n => n.remove());
+  if (entry.finish_reason === 'length' && genaiHistory[genaiHistory.length - 1] === entry) {
+    showGenAiLengthLimitNotice(entry, msgEl);
+  }
+
+  renderGenaiSwipeControls(msgEl, entry);
+  saveHistory();
+  updateGenAIContextIndicator(false, true);
+}
+
+function retryGenAIMessage(entry, el) {
+  if (!entry || !el || entry.role !== 'assistant' || entry.isBtw) return;
+  if (isGenerating) {
+    window.showToast?.('Please wait for generation to finish', 'warning');
+    return;
+  }
+
+  const bubbleEl = el.querySelector('.genai-msg-bubble');
+  if (!bubbleEl) return;
+
+  // Initialize swipe history from the existing response if not yet created
+  if (!Array.isArray(entry.swipes) || entry.swipes.length === 0) {
+    entry.swipes = [extractGenaiSwipeSnapshot(entry)];
+    entry.swipe_index = 0;
+  } else {
+    syncGenaiActiveSwipe(entry);
+  }
+
+  const previousSwipeIndex = Number.isInteger(entry.swipe_index) ? entry.swipe_index : entry.swipes.length - 1;
+  const emptySnapshot = {
+    content: '',
+    thinking: null,
+    thinking_blocks: [],
+    thinking_time: 0,
+    thinking_time_blocks: [],
+    tools: [],
+    finish_reason: null,
+    resolved_effort: null,
+    timestamp: new Date().toISOString(),
+  };
+
+  entry.swipes.push(emptySnapshot);
+  entry.swipe_index = entry.swipes.length - 1;
+  applyGenaiSwipeSnapshot(entry, emptySnapshot);
+
+  // Clear stale notices and reset any in-progress reveal state
+  el.querySelectorAll('.length-limit-notice').forEach(n => n.remove());
+  const textCont = bubbleEl.querySelector('.genai-msg-text-container');
+  if (textCont) {
+    if (textCont._revealInterval) {
+      cancelAnimationFrame(textCont._revealInterval);
+      textCont._revealInterval = null;
+    }
+    textCont._revealProgress = 0;
+    textCont._rawCharCount = 0;
+    textCont._isFastForwarding = false;
+    textCont._onRevealFinish = null;
+    textCont._latestEntry = null;
+  }
+
+  const settings = settingsStore.get() || {};
+  bubbleEl._cancelStepCollapse?.();
+  bubbleEl.classList.remove('is-multistep-live');
+  bubbleEl.style.width = '';
+  bubbleEl.style.height = '';
+  bubbleEl.style.minHeight = '';
+  bubbleEl.innerHTML = `<div class="genai-msg-text-container">${createThinkingBlockHTML('', true, false, 0, settings.genai_reasoning_effort, settings.genai_max_tokens)}</div>`;
+  bubbleEl.classList.add('thinking-only');
+  el.classList.add('generating');
+
+  renderGenaiSwipeControls(el, entry, { isStreaming: true });
+
+  streamGenAI(null, null, null, null, entry.btw_turn_id || null, {
+    entry,
+    el,
+    bubbleEl,
+    previousSwipeIndex,
+  });
+}
 
 function toggleGenaiMessageBtw(entry, el) {
   if (!entry || !el) return;
@@ -4648,21 +5845,11 @@ function populateGenaiActionsCloud(el, entry) {
     rewriteBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       e.preventDefault();
-      const isCurrentlyOpen = !rewriteDropdown.classList.contains('hidden');
-      document.querySelectorAll('.genai-rewrite-dropdown:not(.hidden)').forEach(d => {
-        d.classList.add('hidden');
-        d.closest('.genai-rewrite-wrapper')?.classList.remove('is-open');
-        const c = d.closest('.genai-msg-actions-cloud');
-        c?.classList.remove('is-open');
-        if (c && !c.closest('.genai-msg-footer')?.matches(':hover')) {
-          c.classList.remove('is-expanded');
-        }
-      });
-
-      if (!isCurrentlyOpen) {
-        rewriteDropdown.classList.remove('hidden');
-        rewriteWrapper?.classList.add('is-open');
-        actionsCloud.classList.add('is-open', 'is-expanded');
+      const isCurrentlyOpen = activeRewriteMenu?.dropdown === rewriteDropdown;
+      if (isCurrentlyOpen) {
+        closeActiveRewriteDropdown();
+      } else {
+        openRewriteDropdown(rewriteBtn, rewriteWrapper, rewriteDropdown, actionsCloud, footerEl);
       }
     });
 
@@ -4671,13 +5858,12 @@ function populateGenaiActionsCloud(el, entry) {
         e.stopPropagation();
         e.preventDefault();
         if (item.disabled || item.classList.contains('disabled')) return;
-        rewriteDropdown.classList.add('hidden');
-        rewriteWrapper?.classList.remove('is-open');
-        actionsCloud.classList.remove('is-open');
-        if (!footerEl.matches(':hover')) {
-          actionsCloud.classList.remove('is-expanded');
-        }
+        closeActiveRewriteDropdown();
         const action = item.dataset.action;
+        if (action === 'retry') {
+          retryGenAIMessage(entry, el);
+          return;
+        }
         const actionLabel = action ? (action.charAt(0).toUpperCase() + action.slice(1)) : 'Rewrite';
         if (window.showToast) {
           window.showToast(`${actionLabel} coming soon!`, 'info');
@@ -4735,13 +5921,16 @@ function appendMsgEl(entry, { skipEnterAnim = false } = {}) {
     ${avatarHtml}
     <div class="genai-msg-body">
       <div class="genai-msg-bubble"></div>
-      <div class="genai-msg-footer">
-        <span class="genai-msg-time" data-timestamp="${entry.timestamp || new Date().toISOString()}" data-custom-tooltip="${formatExactTime(entry.timestamp || new Date().toISOString())}">${formatTime(entry.timestamp || new Date().toISOString())}</span>
-        <div class="genai-msg-actions-cloud"></div>
+      <div class="genai-msg-footer-row">
+        <div class="genai-msg-footer">
+          <span class="genai-msg-time" data-timestamp="${entry.timestamp || new Date().toISOString()}" data-custom-tooltip="${formatExactTime(entry.timestamp || new Date().toISOString())}">${formatTime(entry.timestamp || new Date().toISOString())}</span>
+          <div class="genai-msg-actions-cloud"></div>
+        </div>
       </div>
     </div>`;
 
   populateGenaiActionsCloud(el, entry);
+  renderGenaiSwipeControls(el, entry);
 
   if (isGenerating && !isUser) {
     el.classList.add('generating');
@@ -5367,14 +6556,27 @@ function injectActiveChatSystemNoticeIfNeeded() {
   }
 }
 
-async function streamGenAI(extraUserInstruction = null, _continuationEntry = null, _continuationBubble = null, jailbreakOverride = null, btwTurnId = null) {
-  if (isGenerating && !extraUserInstruction) return;
+async function streamGenAI(extraUserInstruction = null, _continuationEntry = null, _continuationBubble = null, jailbreakOverride = null, btwTurnId = null, retryContext = null, preflightAssistant = null) {
+  if (isGenerating && !extraUserInstruction) {
+    preflightAssistant?.msgEl?.remove();
+    return;
+  }
   isGenerating = true;
   setGenAIActionState('stop');
 
-  const activeBtwTurnId = btwTurnId || _continuationEntry?.btw_turn_id || null;
+  const isRetryInitial = !!retryContext && !_continuationEntry;
+  if (isRetryInitial) {
+    activeRetryContext = retryContext;
+  } else if (!_continuationEntry) {
+    activeRetryContext = null;
+  }
+  const effectiveRetryCtx = isRetryInitial
+    ? retryContext
+    : ((_continuationEntry && activeRetryContext?.entry === _continuationEntry) ? activeRetryContext : null);
 
-  if (!_continuationEntry && !activeBtwTurnId) {
+  const activeBtwTurnId = btwTurnId || _continuationEntry?.btw_turn_id || effectiveRetryCtx?.entry?.btw_turn_id || null;
+
+  if (!_continuationEntry && !isRetryInitial && !activeBtwTurnId) {
     injectActiveChatSystemNoticeIfNeeded();
   }
 
@@ -5393,19 +6595,42 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
   }
   const isMaxThinking = settingsStore.get().extended_thinking && effectiveEffort !== 'none';
   
+  const buildOptsBase = {
+    jailbreakOverride,
+    activeBtwTurnId,
+    ...(isRetryInitial ? { stopBeforeEntry: retryContext.entry } : {}),
+    ...((!isRetryInitial && effectiveRetryCtx) ? { stopAfterEntry: effectiveRetryCtx.entry } : {}),
+  };
+
   // In Extended mode, Phase 1 (maxPhase = 1) is the initial command generation phase without deep thinking.
   // We want to skip Smart Context in Phase 1, but keep it in Phase 2.
   // Thus, we pre-build baseApiMessages without SC, and baseApiMessagesWithSC with SC.
-  let baseApiMessages = await buildApiMessages(extraUserInstruction, isMaxThinking, { jailbreakOverride, activeBtwTurnId });
-  let baseApiMessagesWithSC = isMaxThinking ? await buildApiMessages(extraUserInstruction, false, { jailbreakOverride, activeBtwTurnId }) : null;
+  let baseApiMessages;
+  let baseApiMessagesWithSC;
+  try {
+    baseApiMessages = await buildApiMessages(extraUserInstruction, isMaxThinking, buildOptsBase);
+    baseApiMessagesWithSC = isMaxThinking ? await buildApiMessages(extraUserInstruction, false, buildOptsBase) : null;
+  } catch (err) {
+    preflightAssistant?.msgEl?.remove();
+    isGenerating = false;
+    abortController = null;
+    setGenAIActionState('send');
+    throw err;
+  }
 
   let assistantEntry, bubbleEl;
   if (_continuationEntry && _continuationBubble) {
+    preflightAssistant?.msgEl?.remove();
     assistantEntry = _continuationEntry;
     bubbleEl = _continuationBubble;
+    bubbleEl?._cancelStepCollapse?.();
+    assistantEntry._isGenerating = true;
+    assistantEntry._activeStepIdx = (assistantEntry._activeStepIdx || 0) + 1;
+    delete assistantEntry.prompt_progress;
+    delete assistantEntry._preemptiveToolWorking;
 
     const lastTool = assistantEntry.tools && assistantEntry.tools.length > 0 ? assistantEntry.tools[assistantEntry.tools.length - 1] : null;
-    const wasCognitive = lastTool && COGNITIVE_ACTIONS.includes(lastTool.action?.genai_action);
+    const wasCognitive = !!(lastTool && (toolRegistry.isCognitiveCall(lastTool.action) || COGNITIVE_ACTIONS.includes(lastTool.action?.genai_action)));
 
     // Prepare thinking blocks on continuation so the next step gets its own thinking slot,
     // and ensure content ends with newlines so tool badges and text never merge.
@@ -5435,13 +6660,39 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
 
     if (wasCognitive) {
       assistantEntry.cognitive_state = 'thinking';
-      const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+      const snippet = bubbleEl?.querySelector('thinking-snippets');
       if (snippet && snippet.setCognitiveState) {
         snippet.setCognitiveState('thinking');
       }
+    } else {
+      // Clear stale 'working' cognitive_state from the previous step so the new step starts cleanly in Processing...
+      delete assistantEntry.cognitive_state;
     }
 
     renderAssistantBubble(assistantEntry, bubbleEl, { cursor: true, streaming: true });
+  } else if (isRetryInitial) {
+    preflightAssistant?.msgEl?.remove();
+    assistantEntry = retryContext.entry;
+    bubbleEl = retryContext.bubbleEl;
+    bubbleEl?._cancelStepCollapse?.();
+    assistantEntry._isGenerating = true;
+    assistantEntry._activeStepIdx = 0;
+    delete assistantEntry.cognitive_state;
+    delete assistantEntry.prompt_progress;
+    delete assistantEntry._preemptiveToolWorking;
+  } else if (preflightAssistant && preflightAssistant.msgEl?.isConnected) {
+    assistantEntry = preflightAssistant.entry;
+    assistantEntry._isGenerating = true;
+    assistantEntry._activeStepIdx = 0;
+    genaiHistory.push(assistantEntry);
+    const msgEl = preflightAssistant.msgEl;
+    msgEl.classList.remove('is-launch-gated');
+    msgEl.classList.add('generating');
+    bubbleEl = msgEl.querySelector('.genai-msg-bubble');
+    const snippet = bubbleEl?.querySelector('thinking-snippets');
+    if (snippet && effectiveEffort) {
+      snippet.setAttribute('effort', effectiveEffort);
+    }
   } else {
     assistantEntry = {
       role: 'assistant',
@@ -5449,6 +6700,8 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
       tools: [],
       thinking_blocks: [],
       timestamp: new Date().toISOString(),
+      _isGenerating: true,
+      _activeStepIdx: 0,
       ...(activeBtwTurnId ? { isBtw: true, btw_turn_id: activeBtwTurnId } : {})
     };
     genaiHistory.push(assistantEntry);
@@ -5555,6 +6808,8 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
     let skipThinkingDetected = false;
     let noIntroDetected = false;
     let originalContentLength = assistantEntry.content.length;
+    let nativeToolNameAcc = '';
+    let nativeToolArgsAcc = '';
 
     return new Promise((resolvePhase) => {
       api.streamChat(
@@ -5693,16 +6948,16 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
 
                 let baseContent = assistantEntry.content.substring(0, originalContentLength);
                 if (!baseContent.includes(block0Marker)) {
-                  baseContent = `${block0Marker}\n\n`;
+                  baseContent = baseContent.trim() ? `${baseContent.trim()}\n\n${block0Marker}\n\n` : `${block0Marker}\n\n`;
                 }
                 if (!baseContent.includes(toolMarker)) {
                   baseContent = baseContent.trim() + `\n\n${toolMarker}\n\n`;
                 }
                 assistantEntry.content = baseContent;
 
-                assistantEntry.tools.push({ action: parsedAction, state: 'working' });
+                assistantEntry.tools.push({ action: parsedAction, step_idx: assistantEntry._activeStepIdx || 0, state: 'working' });
 
-                const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+                const snippet = bubbleEl?.querySelector('thinking-snippets');
                 if (snippet && snippet.setCognitiveState) {
                   snippet.setCognitiveState(cogState);
                 }
@@ -5721,7 +6976,7 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
                 const marker = `[[GENAI_TOOL_${toolIdx}]]`;
 
                 if (isMonolithicTool) {
-                  const tool = { action: parsedAction, state: 'working' };
+                  const tool = { action: parsedAction, step_idx: assistantEntry._activeStepIdx || 0, state: 'working' };
                   assistantEntry.tools.push(tool);
 
                   executeTool(parsedAction).then(result => {
@@ -5729,13 +6984,14 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
                     tool.result = result;
                     renderAssistantBubble(assistantEntry, bubbleEl);
                     if (isCharacterCreationMode) saveCreatorState();
+                    if (isSkillCreatorMode) saveHistory({ defer: true });
                   }).catch(err => {
                     tool.state = 'done';
                     tool.result = { error: err.message };
                     renderAssistantBubble(assistantEntry, bubbleEl);
                   });
                 } else {
-                  const tool = { action: parsedAction, state: toolRegistry.requiresApproval(parsedAction, settings) ? 'awaiting_approval' : 'working' };
+                  const tool = { action: parsedAction, step_idx: assistantEntry._activeStepIdx || 0, state: toolRegistry.requiresApproval(parsedAction, settings) ? 'awaiting_approval' : 'working' };
                   assistantEntry.tools.push(tool);
                 }
 
@@ -5794,7 +7050,10 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
                 phasePrefill = '';
                 modelText = '';
                 fullText = '';
-                renderAssistantBubble(assistantEntry, bubbleEl, { cursor: true, streaming: true });
+                assistantEntry.isInThinking = false;
+                delete assistantEntry.cognitive_state;
+                delete assistantEntry._preemptiveToolWorking;
+                renderAssistantBubble(assistantEntry, bubbleEl, { cursor: !isWebTool, streaming: !isWebTool });
                 scrollToBottom();
                 if (isWebTool) {
                   abortController.abort();
@@ -5910,14 +7169,17 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
               }
 
               const parsedAction2 = useViewImage ? parsedAction : healAndParseJsonAction(actionDetected);
-              assistantEntry.tools.push({ action: parsedAction2, state: 'working' });
+              assistantEntry.tools.push({ action: parsedAction2, step_idx: assistantEntry._activeStepIdx || 0, state: 'working' });
+              assistantEntry.isInThinking = false;
+              delete assistantEntry.cognitive_state;
+              delete assistantEntry._preemptiveToolWorking;
             } catch (e) {
               assistantEntry.content = assistantEntry.content.split(marker).join(actionDetected);
               actionDetected = null;
               return;
             }
 
-            renderAssistantBubble(assistantEntry, bubbleEl, { cursor: true, streaming: true });
+            renderAssistantBubble(assistantEntry, bubbleEl, { cursor: false, streaming: false });
             abortController.abort();
             return;
           }
@@ -5964,7 +7226,7 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
               displayContent = parsedInline.content;
               if (parsedInline.isInThinking && assistantEntry.cognitive_state && assistantEntry.cognitive_state !== 'thinking') {
                 assistantEntry.cognitive_state = 'thinking';
-                const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+                const snippet = bubbleEl?.querySelector('thinking-snippets');
                 if (snippet && snippet.setCognitiveState) snippet.setCognitiveState('thinking');
               }
             }
@@ -6009,11 +7271,11 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
             const cogState = detectStreamingCognitive(afterTick);
             if (cogState) {
               assistantEntry.cognitive_state = cogState;
-              const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+              const snippet = bubbleEl?.querySelector('thinking-snippets');
               if (snippet && snippet.setCognitiveState) snippet.setCognitiveState(cogState);
             } else {
               assistantEntry.cognitive_state = 'working';
-              const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+              const snippet = bubbleEl?.querySelector('thinking-snippets');
               if (snippet && snippet.setCognitiveState) snippet.setCognitiveState('working');
               showPreemptiveWorking = true;
             }
@@ -6038,23 +7300,20 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
               const cogState = detectStreamingCognitive(normalized);
               if (cogState) {
                 assistantEntry.cognitive_state = cogState;
-                const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+                const snippet = bubbleEl?.querySelector('thinking-snippets');
                 if (snippet && snippet.setCognitiveState) snippet.setCognitiveState(cogState);
               } else {
                 assistantEntry.cognitive_state = 'working';
-                const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+                const snippet = bubbleEl?.querySelector('thinking-snippets');
                 if (snippet && snippet.setCognitiveState) snippet.setCognitiveState('working');
                 showPreemptiveWorking = true;
               }
             }
           }
 
-          let assistantState = { 
-            ...assistantEntry, 
-            content: assistantEntry.content.substring(0, originalContentLength) + finalDisplay,
-            thinking_time: totalThinkingTime + thinkingTime,
-            cognitive_state: assistantEntry.cognitive_state
-          };
+          if (!showPreemptiveWorking && finalDisplay.trim().length > 0 && assistantEntry.cognitive_state === 'working') {
+            delete assistantEntry.cognitive_state;
+          }
 
           const currentThinking = mergedReasoning ? mergedReasoning.thinking : (parsedInline.thinking || '');
           let currentIsInThinking = thinkingTextGenai ? thinkingActiveGenai : parsedInline.isInThinking;
@@ -6066,10 +7325,17 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
             currentIsInThinking = true;
             if (!assistantEntry.cognitive_state || assistantEntry.cognitive_state === 'none' || assistantEntry.cognitive_state === 'thinking') {
               assistantEntry.cognitive_state = 'working';
-              const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+              const snippet = bubbleEl?.querySelector('thinking-snippets');
               if (snippet && snippet.setCognitiveState) snippet.setCognitiveState('working');
             }
           }
+
+          let assistantState = { 
+            ...assistantEntry, 
+            content: assistantEntry.content.substring(0, originalContentLength) + finalDisplay,
+            thinking_time: totalThinkingTime + thinkingTime,
+            cognitive_state: assistantEntry.cognitive_state
+          };
 
           if (currentThinking || currentIsInThinking) {
             if (!assistantEntry.thinking_blocks) {
@@ -6203,6 +7469,9 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
               }
 
               if (parsedNativeCalls.length > 0) {
+                const isSingleCognitive = parsedNativeCalls.length === 1 && toolRegistry.isCognitiveCall(parsedNativeCalls[0].call);
+                let removedOrphanThinkingIdx = -1;
+
                 if (parsedThinking) {
                   if (!assistantEntry.thinking_blocks) assistantEntry.thinking_blocks = [];
                   if (!assistantEntry.thinking_time_blocks) assistantEntry.thinking_time_blocks = [];
@@ -6211,14 +7480,35 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
                     assistantEntry.thinking_time_blocks.push(assistantEntry.thinking_time || 0);
                   }
                   const activeIdx = assistantEntry.thinking_blocks.length > 0 ? (assistantEntry.thinking_blocks.length - 1) : 0;
+                  let abTime = thinkingTime;
+                  if (abTime === 0 && (thinkingActiveGenai || thinkingActiveInlineGenai)) {
+                    abTime = Math.round((Date.now() - thinkingStartTime) / 1000);
+                  }
                   assistantEntry.thinking_blocks[activeIdx] = parsedThinking;
-                  assistantEntry.thinking_time_blocks[activeIdx] = thinkingTime;
+                  assistantEntry.thinking_time_blocks[activeIdx] = abTime;
                   assistantEntry.thinking = assistantEntry.thinking_blocks.filter(Boolean).join('\n\n');
+                  totalThinkingTime += abTime;
+                  assistantEntry.thinking_time = totalThinkingTime;
+                } else if (!isSingleCognitive) {
+                  if (assistantEntry.thinking_blocks && assistantEntry.thinking_blocks.length > 0) {
+                    const lastIdx = assistantEntry.thinking_blocks.length - 1;
+                    if (!assistantEntry.thinking_blocks[lastIdx]) {
+                      removedOrphanThinkingIdx = lastIdx;
+                      assistantEntry.thinking_blocks.splice(lastIdx, 1);
+                      if (assistantEntry.thinking_time_blocks) assistantEntry.thinking_time_blocks.splice(lastIdx, 1);
+                    }
+                  }
                 }
 
                 const cleanBeforeNative = (parsedContinuation || '').trim();
-                let nextContent = assistantEntry.content.substring(0, originalContentLength) + (cleanBeforeNative ? cleanBeforeNative + '\n\n' : '');
+                let nextContent = assistantEntry.content.substring(0, originalContentLength);
+                if (removedOrphanThinkingIdx !== -1) {
+                  nextContent = nextContent.split(`[[THINKING_BLOCK_${removedOrphanThinkingIdx}]]\n\n`).join('');
+                  nextContent = nextContent.split(`[[THINKING_BLOCK_${removedOrphanThinkingIdx}]]`).join('');
+                }
+                nextContent += (cleanBeforeNative ? cleanBeforeNative + '\n\n' : '');
 
+                const currentStepIdx = assistantEntry._activeStepIdx || 0;
                 for (const item of parsedNativeCalls) {
                   const toolIdx = assistantEntry.tools.length;
                   const marker = `[[GENAI_TOOL_${toolIdx}]]`;
@@ -6227,22 +7517,27 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
                   assistantEntry.tools.push({
                     action: item.call,
                     call_id: item.callId,
+                    step_idx: currentStepIdx,
                     ...(item.batchId ? { batch_id: item.batchId } : {}),
                     state: needsApproval ? 'awaiting_approval' : 'working'
                   });
                 }
 
-                if (parsedNativeCalls.length === 1 && toolRegistry.isCognitiveCall(parsedNativeCalls[0].call)) {
+                if (isSingleCognitive) {
                   const cogState = toolRegistry.getCognitiveState(parsedNativeCalls[0].call) || 'recalling';
                   assistantEntry.cognitive_state = cogState;
                   assistantEntry.isInThinking = true;
-                  const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+                  const snippet = bubbleEl?.querySelector('thinking-snippets');
                   if (snippet && snippet.setCognitiveState) snippet.setCognitiveState(cogState);
+                } else {
+                  assistantEntry.isInThinking = false;
+                  delete assistantEntry.cognitive_state;
                 }
+                delete assistantEntry._preemptiveToolWorking;
 
                 assistantEntry.content = nextContent;
                 actionDetected = JSON.stringify(parsedNativeCalls[0].call);
-                renderAssistantBubble(assistantEntry, bubbleEl);
+                renderAssistantBubble(assistantEntry, bubbleEl, { cursor: false, streaming: false });
                 resolvePhase({ status: parsedNativeCalls.length > 1 ? 'multi_action' : 'action', count: parsedNativeCalls.length });
                 return;
               }
@@ -6277,15 +7572,15 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
 
                   let baseContent = assistantEntry.content.substring(0, originalContentLength);
                   if (!baseContent.includes(block0Marker)) {
-                    baseContent = `${block0Marker}\n\n`;
+                    baseContent = baseContent.trim() ? `${baseContent.trim()}\n\n${block0Marker}\n\n` : `${block0Marker}\n\n`;
                   }
                   if (!baseContent.includes(toolMarker)) {
                     baseContent = baseContent.trim() + `\n\n${toolMarker}\n\n`;
                   }
                   assistantEntry.content = baseContent;
 
-                  assistantEntry.tools.push({ action: parsedAction, state: 'working' });
-                  const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+                  assistantEntry.tools.push({ action: parsedAction, step_idx: assistantEntry._activeStepIdx || 0, state: 'working' });
+                  const snippet = bubbleEl?.querySelector('thinking-snippets');
                   if (snippet && snippet.setCognitiveState) {
                     snippet.setCognitiveState(cogState);
                   }
@@ -6323,9 +7618,12 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
                 }
                 
                 const needsApproval = toolRegistry.requiresApproval(parsedAction, settings);
-                const tool = { action: parsedAction, state: needsApproval ? 'awaiting_approval' : 'working' };
+                const tool = { action: parsedAction, step_idx: assistantEntry._activeStepIdx || 0, state: needsApproval ? 'awaiting_approval' : 'working' };
                 assistantEntry.tools.push(tool);
-                renderAssistantBubble(assistantEntry, bubbleEl);
+                assistantEntry.isInThinking = false;
+                delete assistantEntry.cognitive_state;
+                delete assistantEntry._preemptiveToolWorking;
+                renderAssistantBubble(assistantEntry, bubbleEl, { cursor: false, streaming: false });
                 resolvePhase({ status: 'action' });
                 return;
               }
@@ -6407,24 +7705,35 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
                 tool_choice: 'auto',
                 onToolCallDelta: (deltas) => {
                   if (!Array.isArray(deltas) || deltas.length === 0) return;
-                  const firstName = deltas[0]?.function?.name || '';
-                  const firstArgs = deltas[0]?.function?.arguments || '';
+                  if (deltas[0]?.function?.name) nativeToolNameAcc += deltas[0].function.name;
+                  if (deltas[0]?.function?.arguments) nativeToolArgsAcc += deltas[0].function.arguments;
                   let state = 'working';
-                  if (firstName.includes('memory')) {
-                    if (firstArgs.includes('recall')) state = 'recalling';
-                    else if (firstArgs.includes('save_context')) state = 'remembering';
+                  if (nativeToolNameAcc.includes('memory')) {
+                    if (nativeToolArgsAcc.includes('recall')) state = 'recalling';
+                    else if (nativeToolArgsAcc.includes('save_context')) state = 'remembering';
                   }
+                  const snippet = bubbleEl?.querySelector('thinking-snippets');
                   if (assistantEntry.cognitive_state !== state) {
                     assistantEntry.cognitive_state = state;
-                    const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
                     if (snippet && snippet.setCognitiveState) snippet.setCognitiveState(state);
+                  }
+                  // If no active thinking pill is shown (model already streamed preamble text on this turn),
+                  // display a clean inline Working... indicator while tool call arguments stream.
+                  if (!snippet && state === 'working' && !assistantEntry._preemptiveToolWorking) {
+                    assistantEntry._preemptiveToolWorking = true;
+                    const displayState = {
+                      ...assistantEntry,
+                      content: assistantEntry.content.substring(0, originalContentLength) + (fullText ? stripLeadingThinkingTags(fullText, settings.genai_reasoning_tag_open, settings.genai_reasoning_tag_close).trim() : ''),
+                    };
+                    renderAssistantBubble(displayState, bubbleEl, { cursor: false, streaming: true, preemptiveWorking: true });
+                    scrollToBottom();
                   }
                 }
               }
             : {}),
           onPromptProgress: (data) => {
             assistantEntry.prompt_progress = data;
-            const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+            const snippet = bubbleEl?.querySelector('thinking-snippets');
             if (snippet && snippet.setPromptProgress) {
               snippet.setPromptProgress(data);
             }
@@ -6438,7 +7747,7 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
           thinkingTextGenai += thinkChunk;
           if (assistantEntry.cognitive_state && assistantEntry.cognitive_state !== 'thinking') {
             assistantEntry.cognitive_state = 'thinking';
-            const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+            const snippet = bubbleEl?.querySelector('thinking-snippets');
             if (snippet && snippet.setCognitiveState) snippet.setCognitiveState('thinking');
           }
           
@@ -6573,7 +7882,7 @@ async function streamGenAI(extraUserInstruction = null, _continuationEntry = nul
           } finally {
             finishGeneration();
             setGenAIActionState('send');
-            if (assistantEntry.finish_reason === 'length') {
+            if (assistantEntry.finish_reason === 'length' && genaiHistory[genaiHistory.length - 1] === assistantEntry) {
               const msgEl = bubbleEl?.closest('.genai-msg');
               if (msgEl) {
                 showGenAiLengthLimitNotice(assistantEntry, msgEl);
@@ -6664,7 +7973,7 @@ async function handleActionDetected(assistantEntry, bubbleEl) {
       const cogState = toolRegistry.getCognitiveState(tool.action) || 'recalling';
       assistantEntry.cognitive_state = cogState;
       assistantEntry.isInThinking = true;
-      const snippet = bubbleEl?.querySelector('thinking-snippets') || document.getElementById('genai-thinking-snippets');
+      const snippet = bubbleEl?.querySelector('thinking-snippets');
       if (snippet && snippet.setCognitiveState) {
         snippet.setCognitiveState(cogState);
       }
@@ -6860,6 +8169,8 @@ async function handleActionDetected(assistantEntry, bubbleEl) {
   } catch (err) {
     console.error('Action handling failed:', err);
     isGenerating = false;
+    delete assistantEntry._isGenerating;
+    delete assistantEntry._preemptiveToolWorking;
     if (bubbleEl) {
       bubbleEl.innerHTML += `<div style="color:var(--error); font-size:0.8em; margin-top:8px;">⚠️ Action Error: ${err.message}</div>`;
     }
@@ -7154,24 +8465,58 @@ function continueAfterTool(action, result, assistantEntry, bubbleEl) {
 
 
 function finishGeneration() {
+  const retryCtx = activeRetryContext;
+  activeRetryContext = null;
   isGenerating = false;
   abortController = null;
   const settings = settingsStore.get();
   const assistantMsgs = messagesEl ? messagesEl.querySelectorAll('.genai-msg.genai-assistant') : [];
-  const lastBubble = assistantMsgs.length > 0 ? assistantMsgs[assistantMsgs.length - 1] : null;
+  const lastBubble = retryCtx?.el || (assistantMsgs.length > 0 ? assistantMsgs[assistantMsgs.length - 1] : null);
   const textCont = lastBubble?.querySelector('.genai-msg-text-container');
 
   let isBtwTurn = false;
-  if (lastBubble && assistantMsgs.length > 0) {
-    const lastEntry = genaiHistory[genaiHistory.length - 1];
-    if (lastEntry && lastEntry.role === 'assistant') {
-      isBtwTurn = !!lastEntry.isBtw;
-      delete lastEntry.cognitive_state;
-      const bubble = lastBubble.querySelector('.genai-msg-bubble');
-      if (bubble) {
-        renderAssistantBubble(lastEntry, bubble, { cursor: false, streaming: false });
+  const targetEntry = retryCtx?.entry || (genaiHistory[genaiHistory.length - 1]?.role === 'assistant' ? genaiHistory[genaiHistory.length - 1] : null);
+
+  if (retryCtx && targetEntry) {
+    const hasOutput = !!(
+      (targetEntry.content && targetEntry.content.trim()) ||
+      (targetEntry.thinking && targetEntry.thinking.trim()) ||
+      (Array.isArray(targetEntry.tools) && targetEntry.tools.length > 0)
+    );
+    if (!hasOutput) {
+      restorePreviousGenaiSwipe(retryCtx);
+      setGenAIActionState('send');
+      messagesEl?.querySelectorAll('.genai-msg.generating').forEach(el => el.classList.remove('generating'));
+      updateGenAIContextIndicator(false);
+      return;
+    }
+  }
+
+  let deferClearGeneratingOnLast = false;
+  if (lastBubble && targetEntry) {
+    isBtwTurn = !!targetEntry.isBtw;
+    delete targetEntry._isGenerating;
+    delete targetEntry._activeStepIdx;
+    delete targetEntry._preemptiveToolWorking;
+    delete targetEntry.cognitive_state;
+    delete targetEntry.prompt_progress;
+    delete targetEntry.isInThinking;
+    const bubble = lastBubble.querySelector('.genai-msg-bubble');
+    if (bubble) {
+      if (bubble.classList.contains('is-multistep-live')) {
+        deferClearGeneratingOnLast = true;
+        collapseLiveMultiStepsAndRenderFinal(targetEntry, bubble, {
+          onSettled: () => {
+            lastBubble.classList.remove('generating');
+          },
+        });
+      } else {
+        renderAssistantBubble(targetEntry, bubble, { cursor: false, streaming: false });
       }
     }
+    syncGenaiActiveSwipe(targetEntry);
+    updateGenaiTimestampEl(lastBubble, targetEntry.timestamp);
+    renderGenaiSwipeControls(lastBubble, targetEntry, { isStreaming: false });
   }
 
   if (settings.new_streaming_animation && textCont?._revealInterval && (textCont._revealProgress < (textCont._rawCharCount || 0))) {
@@ -7180,12 +8525,17 @@ function finishGeneration() {
     setGenAIActionState('send');
   }
 
-  // Remove generating class from all messages to show timestamps
-  messagesEl.querySelectorAll('.genai-msg.generating').forEach(el => el.classList.remove('generating'));
+  // Remove generating class from all messages (except active collapsing row, which clears smoothly on settle)
+  messagesEl.querySelectorAll('.genai-msg.generating').forEach(el => {
+    if (deferClearGeneratingOnLast && el === lastBubble) return;
+    el.classList.remove('generating');
+  });
 
   // Persist history whenever generation finishes
   saveHistory();
   updateGenAIContextIndicator(false);
+
+  if (retryCtx) return;
 
   (async () => {
     try {
@@ -7209,6 +8559,7 @@ function finishGeneration() {
               } catch (e) {}
               renderRecentChatsList();
               updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
             } else {
               session.last_auto_named_count = msgCount;
             }
@@ -7227,6 +8578,7 @@ function finishGeneration() {
                 } catch (e) {}
                 renderRecentChatsList();
                 updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
               } else {
                 session.last_auto_named_count = msgCount;
               }
@@ -7234,6 +8586,7 @@ function finishGeneration() {
               session.rename_pending = true;
               session.last_auto_named_count = msgCount;
               updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
             }
           }
         }
@@ -7322,6 +8675,13 @@ function _cancelDeferredHistorySave() {
   }
 }
 
+const TRANSIENT_GENAI_KEYS = new Set(['_isGenerating', '_activeStepIdx', '_preemptiveToolWorking', 'cognitive_state', 'prompt_progress', 'isInThinking', 'renderResult']);
+
+function genaiJsonReplacer(key, value) {
+  if (TRANSIENT_GENAI_KEYS.has(key)) return undefined;
+  return value;
+}
+
 function _flushGenaiHistoryPersistence() {
   _cancelDeferredHistorySave();
   _hasPendingDeferredHistorySave = false;
@@ -7330,11 +8690,11 @@ function _flushGenaiHistoryPersistence() {
     const toSave = genaiHistory.filter(e => e.role !== 'system');
     // Serialize genaiSessions ONCE and reuse for both localStorage and Tauri IPC
     // (avoids double-stringifying multi-MB sessions + base64 images on the main thread).
-    const sessionsJson = JSON.stringify(genaiSessions);
+    const sessionsJson = JSON.stringify(genaiSessions, genaiJsonReplacer);
 
     try {
       localStorage.setItem(SESSIONS_STORAGE_KEY, sessionsJson);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave, genaiJsonReplacer));
       localStorage.setItem('vibechat_genai_active_session_id', currentGenaiSessionId);
     } catch (e) {
       console.warn('LocalStorage save failed in saveHistory', e);
@@ -7415,6 +8775,7 @@ function saveHistory(options = {}) {
     }
 
     updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
 
     if (defer) {
       _hasPendingDeferredHistorySave = true;
@@ -7555,6 +8916,21 @@ async function loadHistory() {
 
       currentGenaiSessionId = session.id;
       genaiHistory = session.messages || [];
+      // Clear any stale transient generation flags if persisted by older versions
+      for (const s of genaiSessions) {
+        if (Array.isArray(s.messages)) {
+          for (const m of s.messages) {
+            if (m && typeof m === 'object') {
+              delete m._isGenerating;
+              delete m._activeStepIdx;
+              delete m._preemptiveToolWorking;
+              delete m.cognitive_state;
+              delete m.prompt_progress;
+              delete m.isInThinking;
+            }
+          }
+        }
+      }
 
       isCharacterCreationMode = !!session.isCharacterCreationMode;
       creatorPanelClosedByUser = !!session.creatorPanelClosedByUser;
@@ -7634,6 +9010,11 @@ function createNewGenaiChat() {
   creatorTabsList.forEach(tab => { creatorState[tab] = { facts: [], text: '' }; });
   currentCreatorTab = 'Name';
 
+  if (isSkillCreatorMode) {
+    isSkillCreatorMode = false;
+    if (window.exitSkillCreatorMode) window.exitSkillCreatorMode({ silent: true });
+  }
+
   genaiSessions.unshift({
     id: currentGenaiSessionId,
     updated_at: new Date().toISOString(),
@@ -7643,10 +9024,13 @@ function createNewGenaiChat() {
     isCharacterCreationMode: isCharacterCreationMode,
     creatorPanelClosedByUser: creatorPanelClosedByUser,
     currentCreatorTab: currentCreatorTab,
-    creatorState: creatorState
+    creatorState: creatorState,
+    isSkillCreatorMode: false,
+    skillCreatorState: null
   });
 
   syncCreatorUI();
+  if (window.syncSkillCreatorUI) window.syncSkillCreatorUI();
 
   abortGenAIStarterIdeas();
   saveHistory();
@@ -7657,6 +9041,7 @@ function createNewGenaiChat() {
 }
 
 function switchGenaiChat(id) {
+  closeActiveRewriteDropdown();
   const session = genaiSessions.find(s => s.id === id);
   if (session) {
     if (currentGenaiSessionId && currentGenaiSessionId !== session.id && window.handleChatSwitched) {
@@ -7680,18 +9065,13 @@ function switchGenaiChat(id) {
     });
 
     isSkillCreatorMode = !!session.isSkillCreatorMode;
-    if (isSkillCreatorMode && window.setSkillCreatorState) {
-      window.setSkillCreatorState(session.skillCreatorState);
-    }
-
     syncCreatorUI();
-    if (window.syncSkillCreatorUI) window.syncSkillCreatorUI();
-    if (isSkillCreatorMode) {
+    if (window.restoreSkillCreatorSession) {
+      window.restoreSkillCreatorSession(isSkillCreatorMode, session.skillCreatorState || null);
+    } else if (isSkillCreatorMode && window.setSkillCreatorState) {
+      window.setSkillCreatorState(session.skillCreatorState);
+      if (window.syncSkillCreatorUI) window.syncSkillCreatorUI();
       if (window.renderSkillEditor) window.renderSkillEditor();
-      const nameInput = document.getElementById('skill-creator-name-input');
-      if (nameInput && window.getSkillCreatorState) {
-        nameInput.value = window.getSkillCreatorState().name || '';
-      }
     }
 
     // Move to top of list if unpinned
@@ -7709,6 +9089,7 @@ function switchGenaiChat(id) {
     saveHistory();
     renderMessages();
     updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
     updateGenAIContextIndicator(false, true);
     window.dispatchEvent(new CustomEvent('genai-active-skills-changed'));
   }
@@ -8279,18 +9660,31 @@ async function sendUserMessage() {
     updateGenAIImagePreviews();
   }
 
-  // Frame 0: mount user message & start flight immediately BEFORE any storage serialization or API prep!
+  // Frame 0: mount user message & pre-mounted gated AI row immediately BEFORE any storage serialization or API prep!
+  // Keeping scrollTop un-snapped lets `launchMessageFromInput` glide the feed smoothly upward in lockstep
+  // with the flying text so space for the AI Processing/Thinking capsule opens organically with zero jump.
   genaiHistory.push(userEntry);
   const userMsgEl = appendMsgEl(userEntry, { skipEnterAnim: !!launchSnapshot });
+  let preflightAssistant = null;
   let flightHandle = null;
   if (launchSnapshot && userMsgEl) {
-    if (!launchSnapshot.wasScrolledUp) {
-      scrollToBottom(true);
+    const preflightEntry = {
+      role: 'assistant',
+      content: '',
+      tools: [],
+      thinking_blocks: [],
+      timestamp: new Date().toISOString(),
+      ...(btwTurnId ? { isBtw: true, btw_turn_id: btwTurnId } : {})
+    };
+    const preflightMsgEl = appendMsgEl(preflightEntry, { skipEnterAnim: true });
+    if (preflightMsgEl) {
+      preflightAssistant = { entry: preflightEntry, msgEl: preflightMsgEl };
     }
     flightHandle = launchMessageFromInput(launchSnapshot, userMsgEl, {
       bubbleSelector: '.genai-msg-bubble',
       scrollContainer: messagesEl,
       useRisingArc: true,
+      gatedEl: preflightMsgEl,
     });
   } else {
     scrollToBottom(true);
@@ -8310,6 +9704,7 @@ async function sendUserMessage() {
     }
 
     if (currentGenaiSessionId !== sendSessionId) {
+      preflightAssistant?.msgEl?.remove();
       return;
     }
 
@@ -8347,10 +9742,11 @@ async function sendUserMessage() {
   }
 
   if (currentGenaiSessionId !== sendSessionId) {
+    preflightAssistant?.msgEl?.remove();
     return;
   }
 
-  await streamGenAI(null, null, null, jailbreakOverride, btwTurnId);
+  await streamGenAI(null, null, null, jailbreakOverride, btwTurnId, null, preflightAssistant);
 }
 
 // ─── Send Programmatic User Message ──────────────────────────────────
@@ -8439,40 +9835,51 @@ function exitCreatorMode() {
   saveCreatorState();
 }
 
-export function syncCreatorUI() {
+export function syncCreatorUI({ skipReflow = false } = {}) {
   const isFullscreen = document.body.classList.contains('genai-fullscreen');
   const creatorPanel = document.getElementById('genai-char-creator-panel');
   const inputRow = document.querySelector('.genai-input-row');
   const expandBtn = document.getElementById('btn-genai-expand-creation');
 
-  if (isCharacterCreationMode) {
-    if (isFullscreen) {
-      if (creatorPanelClosedByUser) {
-        // Fullscreen but user closed the panel: hide panel, show input
+  const wantSplitActive = !!(isCharacterCreationMode && isFullscreen && !creatorPanelClosedByUser);
+  const wasSplitActive = document.body.classList.contains('genai-char-creation-active');
+
+  const applyCreatorDOM = () => {
+    if (isCharacterCreationMode) {
+      if (isFullscreen) {
+        if (creatorPanelClosedByUser) {
+          // Fullscreen but user closed the panel: hide panel, show input
+          document.body.classList.remove('genai-char-creation-active');
+          if (creatorPanel) creatorPanel.classList.add('hidden');
+          if (inputRow) inputRow.style.setProperty('display', 'flex', 'important');
+          if (expandBtn) expandBtn.classList.add('hidden');
+        } else {
+          // Active & Fullscreen & Panel shown
+          document.body.classList.add('genai-char-creation-active');
+          if (creatorPanel) creatorPanel.classList.remove('hidden');
+          if (inputRow) inputRow.style.setProperty('display', 'flex', 'important');
+          if (expandBtn) expandBtn.classList.add('hidden');
+        }
+      } else {
+        // Active & Collapsed (Side Panel)
         document.body.classList.remove('genai-char-creation-active');
         if (creatorPanel) creatorPanel.classList.add('hidden');
-        if (inputRow) inputRow.style.setProperty('display', 'flex', 'important');
-        if (expandBtn) expandBtn.classList.add('hidden');
-      } else {
-        // Active & Fullscreen & Panel shown
-        document.body.classList.add('genai-char-creation-active');
-        if (creatorPanel) creatorPanel.classList.remove('hidden');
-        if (inputRow) inputRow.style.setProperty('display', 'flex', 'important');
-        if (expandBtn) expandBtn.classList.add('hidden');
+        if (inputRow) inputRow.style.setProperty('display', 'none', 'important');
+        if (expandBtn) expandBtn.classList.remove('hidden');
       }
     } else {
-      // Active & Collapsed (Side Panel)
+      // Normal chat mode
       document.body.classList.remove('genai-char-creation-active');
       if (creatorPanel) creatorPanel.classList.add('hidden');
-      if (inputRow) inputRow.style.setProperty('display', 'none', 'important');
-      if (expandBtn) expandBtn.classList.remove('hidden');
+      if (inputRow) inputRow.style.removeProperty('display');
+      if (expandBtn) expandBtn.classList.add('hidden');
     }
+  };
+
+  if (!skipReflow && wantSplitActive !== wasSplitActive) {
+    animateLayoutTransition(applyCreatorDOM, { targets: 'genai' });
   } else {
-    // Normal chat mode
-    document.body.classList.remove('genai-char-creation-active');
-    if (creatorPanel) creatorPanel.classList.add('hidden');
-    if (inputRow) inputRow.style.removeProperty('display');
-    if (expandBtn) expandBtn.classList.add('hidden');
+    applyCreatorDOM();
   }
   syncBrushButton();
 }
@@ -8593,9 +10000,14 @@ export function initGenAIPanel() {
   loadHistory().then(() => {
     renderMessages();
     updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
     updateGenAIFeaturesPodWidth();
     updateGenAIDockLayout(true);
     updateGenAIContextIndicator(false, true);
+    if (isSkillCreatorMode && window.restoreSkillCreatorSession) {
+      const activeSess = getCurrentGenaiSession();
+      window.restoreSkillCreatorSession(true, activeSess?.skillCreatorState || null);
+    }
     window.dispatchEvent(new CustomEvent('genai-active-skills-changed'));
   });
 
@@ -8636,6 +10048,7 @@ export function initGenAIPanel() {
       renderMessages();
       renderRecentChatsList();
       updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
       window.dispatchEvent(new CustomEvent('genai-active-skills-changed'));
       if (window.refreshGenAIThinkingEffortUI) {
         window.refreshGenAIThinkingEffortUI();
@@ -8697,15 +10110,21 @@ export function initGenAIPanel() {
       const currentSettings = settingsStore.get();
       let effort = currentSettings.genai_reasoning_effort || currentSettings.reasoning_effort || 'none';
       const isGlm53 = currentSettings.selected_model_type === 'glm53';
+      const isGlimmer15 = currentSettings.selected_model_type === 'glimmer15';
       const isQwen4 = currentSettings.selected_model_type === 'qwen4';
-      const qwenEnabled = !isGlm53 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
-      const gemmaStyleEnabled = !isGlm53 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
+      const qwenEnabled = !isGlm53 && !isGlimmer15 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
+      const gemmaStyleEnabled = !isGlm53 && !isGlimmer15 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
       const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
       if (isGlm53) {
         if (!['low', 'high', 'max'].includes(effort)) {
           effort = 'max';
           settingsStore.update('genai_reasoning_effort', 'max');
+        }
+      } else if (isGlimmer15) {
+        if (!['low', 'medium', 'high', 'xhigh'].includes(effort)) {
+          effort = 'xhigh';
+          settingsStore.update('genai_reasoning_effort', 'xhigh');
         }
       } else if (isQwen4) {
         if (!['none', 'low', 'high', 'xhigh'].includes(effort)) {
@@ -8719,7 +10138,7 @@ export function initGenAIPanel() {
       }
 
       const levelSpan = btnMain?.querySelector('.effort-level-label');
-      if (!isGlm53 && effort === 'none') {
+      if (!isGlm53 && !isGlimmer15 && effort === 'none') {
         wrapper.classList.remove('active');
         if (levelSpan) levelSpan.textContent = '';
       } else {
@@ -8727,7 +10146,7 @@ export function initGenAIPanel() {
         if (levelSpan) {
           if (isGlm53) {
             levelSpan.textContent = effort === 'low' ? 'Low' : (effort === 'high' ? 'High' : 'Max');
-          } else if (isQwen4) {
+          } else if (isGlimmer15 || isQwen4) {
             levelSpan.textContent = effort === 'xhigh' ? 'xHigh' : (effort.charAt(0).toUpperCase() + effort.slice(1));
           } else if (effort === 'auto') {
             levelSpan.textContent = 'auto';
@@ -8745,6 +10164,12 @@ export function initGenAIPanel() {
           if (val === 'low') { opt.textContent = 'Low'; opt.style.display = ''; }
           else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
           else if (val === 'max') { opt.textContent = 'Max'; opt.style.display = ''; }
+          else { opt.style.display = 'none'; }
+        } else if (isGlimmer15) {
+          if (val === 'low') { opt.textContent = 'Low'; opt.style.display = ''; }
+          else if (val === 'medium') { opt.textContent = 'Medium'; opt.style.display = ''; }
+          else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
+          else if (val === 'xhigh') { opt.textContent = 'xHigh'; opt.style.display = ''; }
           else { opt.style.display = 'none'; }
         } else if (isQwen4) {
           if (val === 'none') { opt.textContent = 'Off'; opt.style.display = ''; }
@@ -8779,13 +10204,7 @@ export function initGenAIPanel() {
         toggleCheck.checked = !!isExtended;
       }
       if (toggleRow) {
-        if (effort === 'none') {
-          toggleRow.style.opacity = '0.5';
-          toggleRow.style.pointerEvents = 'none';
-        } else {
-          toggleRow.style.opacity = '1';
-          toggleRow.style.pointerEvents = 'auto';
-        }
+        toggleRow.classList.toggle('is-disabled', effort === 'none');
       }
 
       const isRefine = settingsStore.get().genai_refine_thoughts;
@@ -8796,25 +10215,22 @@ export function initGenAIPanel() {
         preserveCheck.checked = isPreserve;
       }
       if (preserveRow) {
-        if (isGlm53) {
-          preserveRow.style.cursor = 'default';
-          preserveRow.title = 'Always enabled for GLM 5.3 (Preserved Thinking)';
-        } else {
-          preserveRow.style.cursor = 'pointer';
-          preserveRow.title = '';
-        }
+        preserveRow.classList.toggle('is-locked', isGlm53);
+        preserveRow.title = isGlm53 ? 'Always enabled for GLM 5.3 (Preserved Thinking)' : '';
       }
       const refineCheck = document.getElementById('genai-refine-thoughts-toggle-check');
       if (refineCheck) {
         refineCheck.checked = !!isRefine;
       }
 
+      const moreBtnEl = document.getElementById('genai-thinking-more-btn');
       const moreContainer = document.getElementById('genai-thinking-more-container');
-      const moreArrow = document.getElementById('genai-thinking-more-arrow');
-      if (moreContainer && moreArrow) {
-        if (effort === 'auto' || isRefine || isPreserve) {
+      if (moreContainer && moreBtnEl) {
+        const hasActiveOutdated = effort === 'auto' || isRefine || (isExtended && effort !== 'none');
+        if (hasActiveOutdated) {
           moreContainer.classList.remove('hidden');
-          moreArrow.style.transform = 'rotate(180deg)';
+          moreBtnEl.classList.add('is-open');
+          moreBtnEl.setAttribute('aria-expanded', 'true');
         }
       }
       updateGenAIFeaturesPodWidth();
@@ -8833,9 +10249,10 @@ export function initGenAIPanel() {
         const currentSettings = settingsStore.get();
         const currentEffort = currentSettings.genai_reasoning_effort || currentSettings.reasoning_effort || 'none';
         const isGlm53 = currentSettings.selected_model_type === 'glm53';
+        const isGlimmer15 = currentSettings.selected_model_type === 'glimmer15';
         const isQwen4 = currentSettings.selected_model_type === 'qwen4';
-        const qwenEnabled = !isGlm53 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
-        const gemmaStyleEnabled = !isGlm53 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
+        const qwenEnabled = !isGlm53 && !isGlimmer15 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
+        const gemmaStyleEnabled = !isGlm53 && !isGlimmer15 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
         const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
         if (isGlm53) {
@@ -8843,6 +10260,15 @@ export function initGenAIPanel() {
           if (currentEffort === 'low') nextEffort = 'high';
           else if (currentEffort === 'high') nextEffort = 'max';
           else nextEffort = 'low';
+          settingsStore.save({
+            ...currentSettings,
+            genai_reasoning_effort: nextEffort,
+            reasoning_effort: nextEffort
+          });
+        } else if (isGlimmer15) {
+          const order = ['low', 'medium', 'high', 'xhigh'];
+          const idx = order.indexOf(currentEffort);
+          const nextEffort = order[(idx + 1) % order.length];
           settingsStore.save({
             ...currentSettings,
             genai_reasoning_effort: nextEffort,
@@ -8879,9 +10305,10 @@ export function initGenAIPanel() {
       if (!value || value === 'extended') return;
       const cur = settingsStore.get();
       const isGlm53 = cur.selected_model_type === 'glm53';
+      const isGlimmer15 = cur.selected_model_type === 'glimmer15';
       const isQwen4 = cur.selected_model_type === 'qwen4';
       const updateData = { genai_reasoning_effort: value };
-      if (isGlm53 || isQwen4) {
+      if (isGlm53 || isGlimmer15 || isQwen4) {
         updateData.reasoning_effort = value;
       }
       if (value !== 'none') {
@@ -8926,11 +10353,14 @@ export function initGenAIPanel() {
         const isGlm53 = curSettings.selected_model_type === 'glm53';
         if (isGlm53) return; // Cannot disable when GLM 5.3 is active
         const current = !!(curSettings.genai_preserve_thinking ?? curSettings.preserve_thinking);
+        const nextPreserve = !current;
         settingsStore.save({
           ...curSettings,
-          genai_preserve_thinking: !current,
-          preserve_thinking: !current
+          genai_preserve_thinking: nextPreserve,
+          preserve_thinking: nextPreserve
         });
+        const preserveSettingEl = document.getElementById('setting-preserve-thinking');
+        if (preserveSettingEl) preserveSettingEl.checked = nextPreserve;
         refreshGenAIThinkingEffortUI();
         if (window.refreshThinkingEffortUI) window.refreshThinkingEffortUI();
       });
@@ -8938,13 +10368,13 @@ export function initGenAIPanel() {
 
     const moreBtn = document.getElementById('genai-thinking-more-btn');
     const moreContainer = document.getElementById('genai-thinking-more-container');
-    const moreArrow = document.getElementById('genai-thinking-more-arrow');
-    if (moreBtn && moreContainer && moreArrow) {
+    if (moreBtn && moreContainer) {
       moreBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         const isHidden = moreContainer.classList.contains('hidden');
         moreContainer.classList.toggle('hidden', !isHidden);
-        moreArrow.style.transform = isHidden ? 'rotate(180deg)' : 'rotate(0deg)';
+        moreBtn.classList.toggle('is-open', isHidden);
+        moreBtn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
       });
     }
 
@@ -8995,18 +10425,28 @@ export function initGenAIPanel() {
       const userEntry = { role: 'user', content: displayPrompt, timestamp: new Date().toISOString() };
       genaiHistory.push(userEntry);
 
-      // Update UI bubble immediately on Frame 0
+      // Update UI bubble immediately on Frame 0 (+ pre-mounted gated AI row so feed rises smoothly once)
       messagesEl.querySelector('.genai-empty-state')?.remove();
       const userMsgEl = appendMsgEl(userEntry, { skipEnterAnim: !!launchSnapshot });
+      let preflightAssistant = null;
       let flightHandle = null;
       if (launchSnapshot && userMsgEl) {
-        if (!launchSnapshot.wasScrolledUp) {
-          scrollToBottom(true);
+        const preflightEntry = {
+          role: 'assistant',
+          content: '',
+          tools: [],
+          thinking_blocks: [],
+          timestamp: new Date().toISOString(),
+        };
+        const preflightMsgEl = appendMsgEl(preflightEntry, { skipEnterAnim: true });
+        if (preflightMsgEl) {
+          preflightAssistant = { entry: preflightEntry, msgEl: preflightMsgEl };
         }
         flightHandle = launchMessageFromInput(launchSnapshot, userMsgEl, {
           bubbleSelector: '.genai-msg-bubble',
           scrollContainer: messagesEl,
           useRisingArc: true,
+          gatedEl: preflightMsgEl,
         });
       } else {
         scrollToBottom(true);
@@ -9025,11 +10465,14 @@ export function initGenAIPanel() {
         isPreparingGenaiSend = false;
       }
 
-      if (currentGenaiSessionId !== sendSessionId) return;
+      if (currentGenaiSessionId !== sendSessionId) {
+        preflightAssistant?.msgEl?.remove();
+        return;
+      }
 
       // Pass the strict generation restriction instruction under the hood
       const instruction = "CRITICAL DIRECTIVE: You are strictly forbidden from writing any conversational text, explanations, or responses in this reply. You MUST ONLY execute the `generate_image` tool function call immediately on the first line. Do not output any other characters.";
-      streamGenAI(instruction);
+      streamGenAI(instruction, null, null, null, null, null, preflightAssistant);
     });
   }
 
@@ -9300,17 +10743,24 @@ export function initGenAIPanel() {
 
   closeBtn?.addEventListener('click', () => {
     closeGenaiChatMenu();
-    document.body.classList.remove('genai-sidebar-open');
-    // Also exit fullscreen when closing the panel
-    document.body.classList.remove('genai-fullscreen');
+    animateLayoutTransition(() => {
+      document.body.classList.remove('genai-sidebar-open');
+      // Also exit fullscreen when closing the panel
+      document.body.classList.remove('genai-fullscreen');
+      syncCreatorUI({ skipReflow: true });
+      if (window.syncSkillCreatorUI) window.syncSkillCreatorUI({ skipReflow: true });
+    }, { targets: 'both' });
   });
 
   fullscreenBtn?.addEventListener('click', () => {
     closeGenaiChatMenu();
-    const isFullscreen = document.body.classList.toggle('genai-fullscreen');
-    fullscreenBtn.title = isFullscreen ? 'Collapse from fullscreen' : 'Expand to fullscreen';
-    syncCreatorUI();
-    if (window.syncSkillCreatorUI) window.syncSkillCreatorUI();
+    let isFullscreen = false;
+    animateLayoutTransition(() => {
+      isFullscreen = document.body.classList.toggle('genai-fullscreen');
+      fullscreenBtn.title = isFullscreen ? 'Collapse from fullscreen' : 'Expand to fullscreen';
+      syncCreatorUI({ skipReflow: true });
+      if (window.syncSkillCreatorUI) window.syncSkillCreatorUI({ skipReflow: true });
+    }, { targets: 'both' });
     requestAnimationFrame(() => {
       updateGenAIFeaturesPodWidth();
       updateGenAIDockLayout(true);
@@ -9394,18 +10844,21 @@ export function initGenAIPanel() {
     }
   });
 
-  // Close any open GenAI message rewrite dropdown when clicking outside
+  // Close any open GenAI message rewrite dropdown when clicking outside, scrolling, resizing, or pressing Escape
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('.genai-rewrite-wrapper')) {
-      document.querySelectorAll('.genai-rewrite-dropdown:not(.hidden)').forEach(d => {
-        d.classList.add('hidden');
-        d.closest('.genai-rewrite-wrapper')?.classList.remove('is-open');
-        const c = d.closest('.genai-msg-actions-cloud');
-        c?.classList.remove('is-open');
-        if (c && !c.closest('.genai-msg-footer')?.matches(':hover')) {
-          c.classList.remove('is-expanded');
-        }
-      });
+    if (!activeRewriteMenu) return;
+    if (e.target.closest('.genai-rewrite-wrapper') || e.target.closest('.genai-rewrite-dropdown')) return;
+    closeActiveRewriteDropdown();
+  });
+  messagesEl?.addEventListener('scroll', () => {
+    if (activeRewriteMenu) closeActiveRewriteDropdown();
+  }, { passive: true });
+  window.addEventListener('resize', () => {
+    if (activeRewriteMenu) closeActiveRewriteDropdown();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && activeRewriteMenu) {
+      closeActiveRewriteDropdown();
     }
   });
 
@@ -9690,6 +11143,10 @@ export function initGenAIPanel() {
 
   // Hook into active skills change event to sync the toggle switch!
   window.addEventListener('genai-active-skills-changed', syncWebSearchIndicator);
+  window.addEventListener('skills-updated', () => {
+    renderAllSkillsList();
+  });
+  skillsStore.getSkills().catch(() => {});
 
   // Run once on init to restore saved state
   syncWebSearchIndicator();
@@ -9705,11 +11162,7 @@ export function initGenAIPanel() {
       // IF we are already in character creation mode, restore it!
       if (isCharacterCreationMode) {
         creatorPanelClosedByUser = false;
-        if (!document.body.classList.contains('genai-fullscreen')) {
-          document.body.classList.add('genai-fullscreen');
-          if (fullscreenBtn) fullscreenBtn.title = 'Collapse from fullscreen';
-        }
-        syncCreatorUI();
+        setGenAIFullscreen(true, { syncCreator: true });
         saveCreatorState();
         return;
       }
@@ -9731,16 +11184,16 @@ export function initGenAIPanel() {
   if (btnFullscreenExpand && fullscreenRequiredModal) {
     btnFullscreenExpand.addEventListener('click', () => {
       fullscreenRequiredModal.classList.add('hidden');
-      document.body.classList.add('genai-fullscreen');
-      fullscreenBtn.title = 'Collapse from fullscreen';
 
       // IF we are already in character creation mode, restore it!
       if (isCharacterCreationMode) {
         creatorPanelClosedByUser = false;
-        syncCreatorUI();
+        setGenAIFullscreen(true, { syncCreator: true });
         saveCreatorState();
         return;
       }
+
+      setGenAIFullscreen(true);
 
       // Automatically show the confirmation modal now
       creatorModal.classList.remove('hidden');
@@ -9792,10 +11245,8 @@ export function initGenAIPanel() {
   const expandCreationBtn = document.getElementById('btn-genai-expand-creation');
   if (expandCreationBtn) {
     expandCreationBtn.addEventListener('click', () => {
-      document.body.classList.add('genai-fullscreen');
-      if (fullscreenBtn) fullscreenBtn.title = 'Collapse from fullscreen';
       creatorPanelClosedByUser = false;
-      syncCreatorUI();
+      setGenAIFullscreen(true, { syncCreator: true });
       saveCreatorState();
     });
   }
@@ -9854,56 +11305,50 @@ export function initGenAIPanel() {
     syncCreatorUI();
   }
 
-  // ─── Skill Creator Event Listeners ───────────────────────────────────
+  // ─── Skill Studio Event Listeners (works directly inside ongoing chats!) ───
   const btnCreateSkill = document.getElementById('btn-genai-create-skill');
-  const skillCreatorWarningModal = document.getElementById('genai-skill-creator-warning-modal');
-  const btnCancelSkillCreator = document.getElementById('btn-cancel-skill-creator-mode');
-  const btnConfirmSkillCreator = document.getElementById('btn-confirm-skill-creator-mode');
 
-  function startSkillCreatorFlow(content = null, filename = null) {
+  function syncCreateSkillMenuItem() {
+    if (!btnCreateSkill) return;
+    const descEl = btnCreateSkill.querySelector('.genai-plus-option-desc');
+    if (descEl) {
+      descEl.textContent = isSkillCreatorMode
+        ? 'Active in this chat · Open'
+        : 'Create or edit in this chat';
+    }
+  }
+
+  function startSkillCreatorFlow(content = null, filename = null, options = {}) {
     plusPopover.classList.add('hidden');
 
-    if (!document.body.classList.contains('genai-fullscreen')) {
-      document.body.classList.add('genai-fullscreen');
-      if (fullscreenBtn) fullscreenBtn.title = 'Collapse from fullscreen';
+    // Ensure Character Creator panel is not fighting for the split-screen slot
+    if (isCharacterCreationMode) {
+      isCharacterCreationMode = false;
+      creatorPanelClosedByUser = false;
+      syncCreatorUI();
+      saveCreatorState();
     }
 
-    // If editing existing skill, no need for "new chat" warning
-    if (content !== null) {
-      isSkillCreatorMode = true;
-      if (window.openSkillCreator) window.openSkillCreator(content, filename);
+    if (!document.body.classList.contains('genai-fullscreen')) {
+      setGenAIFullscreen(true);
+    }
 
-      // Start fresh chat session for AI
-      createNewGenaiChat();
-      isSkillCreatorMode = true; // restore after createNewGenaiChat
-      if (window.syncSkillCreatorUI) window.syncSkillCreatorUI();
-
-      const skillName = filename ? filename.replace(/\.(txt|json)$/i, '') : 'the skill';
-      
-      // Inject the actual skill content into the chat history invisibly
-      const hiddenContextEntry = {
-        role: 'user',
-        content: `[System Context: The user has opened the skill "${skillName}" in the editor. Here is the current content of the skill:\n\n${content}\n\nPlease acknowledge that you have loaded it and are ready to help edit it.]`,
-        timestamp: new Date().toISOString(),
-        isHidden: true
-      };
-      genaiHistory.push(hiddenContextEntry);
-
-      // Kickoff message
-      const msg = `I've loaded your skill "${skillName}" into the editor. I can see all ${(content.split('\n').length)} lines. Ask me to edit any line, add new content, or suggest improvements!`;
-      const entry = { role: 'assistant', content: msg, tools: [], timestamp: new Date().toISOString() };
-      genaiHistory.push(entry);
-      saveHistory();
-      appendMsgEl(entry);
-      scrollToBottom();
+    // If Skill Studio is already open in this chat and user clicked "Skill Studio" with no specific file, just reveal it!
+    if (isSkillCreatorMode && content === null && filename === null && !options.forceReset) {
+      if (window.revealSkillCreator) {
+        window.revealSkillCreator();
+      } else if (window.syncSkillCreatorUI) {
+        window.syncSkillCreatorUI();
+      }
       return;
     }
 
-    // New skill — show confirmation modal
-    if (skillCreatorWarningModal) skillCreatorWarningModal.classList.remove('hidden');
-    // Store pending content
-    skillCreatorWarningModal._pendingContent = content;
-    skillCreatorWarningModal._pendingFilename = filename;
+    // Attach Skill Studio directly to the CURRENT ongoing chat (no forced new chat!)
+    isSkillCreatorMode = true;
+    ensureGenaiSession();
+    if (window.openSkillCreator) window.openSkillCreator(content, filename);
+    saveHistory({ defer: true });
+    syncCreateSkillMenuItem();
   }
 
   if (btnCreateSkill) {
@@ -9912,92 +11357,114 @@ export function initGenAIPanel() {
     });
   }
 
-  if (btnCancelSkillCreator && skillCreatorWarningModal) {
-    btnCancelSkillCreator.addEventListener('click', () => {
-      skillCreatorWarningModal.classList.add('hidden');
-    });
-  }
-
-  if (btnConfirmSkillCreator && skillCreatorWarningModal) {
-    btnConfirmSkillCreator.addEventListener('click', async () => {
-      skillCreatorWarningModal.classList.add('hidden');
-
-      isSkillCreatorMode = true;
-      if (window.openSkillCreator) window.openSkillCreator(null, null);
-
-      createNewGenaiChat();
-      isSkillCreatorMode = true;
-      if (window.syncSkillCreatorUI) window.syncSkillCreatorUI();
-
-      const msg = `Welcome to Skill Creator! I'm here to help you build a custom skill document.\n\nTell me what kind of skill you want to create — for example: a persona description, domain-specific knowledge, behavior guidelines, or any custom instructions. I can write new lines, edit existing ones, and help you refine the content.`;
-      const entry = { role: 'assistant', content: msg, tools: [], timestamp: new Date().toISOString() };
-      genaiHistory.push(entry);
-      saveHistory();
-      appendMsgEl(entry);
-      scrollToBottom();
-    });
-  }
-
   // Listen for skill-creator-mode-changed to sync isSkillCreatorMode here
   window.addEventListener('skill-creator-mode-changed', (e) => {
     isSkillCreatorMode = !!e.detail.active;
+    syncCreateSkillMenuItem();
+    saveHistory({ defer: true });
   });
 
-  // Global function for genai-skills-mgr.js to open skill creator from the skills list
-  window.openSkillCreatorFromManager = (content, filename) => {
-    // Close the manage skills modal if open
+  // Bridge helpers for Skill Studio -> GenAI ongoing chat
+  window.sendGenAISkillPrompt = (promptText) => {
+    if (!promptText || !String(promptText).trim()) return false;
+    if (isGenerating) {
+      showToast('Wait for the current response to finish', 'info');
+      return false;
+    }
+    sendProgrammaticUserMessage(String(promptText).trim());
+    return true;
+  };
+
+  window.hasOngoingGenAIChatMessages = () => {
+    return Array.isArray(genaiHistory) && genaiHistory.some(m => !m.isHidden && (m.role === 'user' || m.role === 'assistant'));
+  };
+
+  window.saveGenAISkillSessionState = () => {
+    saveHistory({ defer: true });
+  };
+
+  window.activateGenAiSkill = async (filename, oldFilename = null) => {
+    if (!filename) return;
+    let activeSkills = [...(getActiveSkillsForCurrentSession() || [])];
+    if (oldFilename && oldFilename !== filename) {
+      activeSkills = activeSkills.filter(id => id !== oldFilename);
+    }
+    if (!activeSkills.includes(filename)) {
+      activeSkills.push(filename);
+    }
+    await setActiveSkillsForCurrentSession(activeSkills);
+    updateGenaiPlusButtonState();
+    await renderSkillsList();
+    await renderAllSkillsList();
+    if (window.renderSkills) {
+      try { await window.renderSkills(); } catch (e) {}
+    }
+  };
+
+  window.startFreshChatForSkillStudio = () => {
+    const currentDraft = window.getSkillCreatorState ? JSON.parse(JSON.stringify(window.getSkillCreatorState())) : null;
+    createNewGenaiChat();
+    isSkillCreatorMode = true;
+    if (currentDraft && window.restoreSkillCreatorSession) {
+      window.restoreSkillCreatorSession(true, currentDraft, { expandPanel: true });
+    } else if (window.openSkillCreator) {
+      window.openSkillCreator(null, null);
+    }
+    if (!document.body.classList.contains('genai-fullscreen')) {
+      setGenAIFullscreen(true, { syncSkill: true });
+    } else if (window.syncSkillCreatorUI) {
+      window.syncSkillCreatorUI();
+    }
+    saveHistory();
+    syncCreateSkillMenuItem();
+    showToast('Started a fresh chat with your skill draft');
+  };
+
+  function closeSkillsSettingsOverlays() {
     const skillsModal = document.getElementById('modal-genai-skills');
     if (skillsModal) closeWindow(skillsModal);
-
-    // Also close the parent GenAI settings modal if open
     const genaiSettingsModal = document.getElementById('modal-settings-genai');
     if (genaiSettingsModal) closeWindow(genaiSettingsModal);
-
-    // And close the root settings panel itself so it doesn't obscure the left half of the screen!
     const settingsPanel = document.getElementById('settings-panel');
     if (settingsPanel) {
       closeWindow(settingsPanel);
       resetSettingsMorphToRoot();
     }
+  }
 
-    // Open GenAI panel properly using helper to setup body classes and animations
+  // Global function for genai-skills-mgr.js to open an existing skill in Skill Studio
+  window.openSkillCreatorFromManager = (content, filename) => {
+    closeSkillsSettingsOverlays();
     openGenAIPanel();
 
-    // Look for an existing GenAI session that was editing this skill
-    const existingSession = genaiSessions.find(s => 
-      s.isSkillCreatorMode && 
-      s.skillCreatorState && 
+    // If another session is already actively editing this exact file, switch to it;
+    // otherwise open directly inside the current ongoing chat!
+    const existingSession = genaiSessions.find(s =>
+      s.isSkillCreatorMode &&
+      s.skillCreatorState &&
       s.skillCreatorState.filename === filename
     );
 
-    if (existingSession) {
-      // Ensure we are in fullscreen mode since Skill Creator panel requires it
+    if (existingSession && String(existingSession.id) !== String(currentGenaiSessionId)) {
       if (!document.body.classList.contains('genai-fullscreen')) {
-        document.body.classList.add('genai-fullscreen');
-        const fsBtn = document.getElementById('btn-genai-fullscreen');
-        if (fsBtn) fsBtn.title = 'Collapse from fullscreen';
+        setGenAIFullscreen(true);
       }
-      // Switch to the existing chat session where this skill was being edited
       switchGenaiChat(existingSession.id);
-
-      // Update the UI and state with the fresh content from disk
       if (window.openSkillCreator) window.openSkillCreator(content, filename);
-      
-      // Push an invisible update to the chat history so the AI knows the skill changed
-      const updateEntry = {
-        role: 'user',
-        content: `[System Context: The user has opened the skill. The current content of the skill is:\n\n${content}\n\nKeep this in mind for the next interactions.]`,
-        timestamp: new Date().toISOString(),
-        isHidden: true
-      };
-      genaiHistory.push(updateEntry);
-      saveHistory();
-
+      saveHistory({ defer: true });
     } else {
-      // Otherwise, start a fresh flow
-      startSkillCreatorFlow(content, filename);
+      startSkillCreatorFlow(content, filename, { forceReset: true });
     }
   };
+
+  // Global function for genai-skills-mgr.js "+ New Skill" button
+  window.openNewSkillCreatorFromManager = () => {
+    closeSkillsSettingsOverlays();
+    openGenAIPanel();
+    startSkillCreatorFlow(null, null, { forceReset: true });
+  };
+
+  syncCreateSkillMenuItem();
 
   // Popover slider Transitions & Active Skills listeners
   const btnGenaiPlusSkills = document.getElementById('btn-genai-plus-skills');
@@ -10072,15 +11539,49 @@ export function initGenAIPanel() {
   }
 }
 
-// ─── Open / Close helpers (called from main.js) ───────────────────────
-export function openGenAIPanel() {
-  document.body.classList.remove('ai-sidebar-open');
-  const commentsSidebar = document.getElementById('ai-comments-sidebar');
-  if (commentsSidebar) commentsSidebar.classList.add('hidden');
-  const genaiSidebar = document.getElementById('genai-sidebar');
-  if (genaiSidebar) genaiSidebar.classList.remove('hidden');
+// ─── Open / Close / Fullscreen helpers (called from main.js & sub-panels) ───
+export function setGenAIFullscreen(wantFullscreen, { syncCreator = false, syncSkill = false } = {}) {
+  const target = !!wantFullscreen;
+  const currentlyFullscreen = document.body.classList.contains('genai-fullscreen');
+  const fsBtn = fullscreenBtn || document.getElementById('btn-genai-fullscreen');
 
-  document.body.classList.add('genai-sidebar-open');
+  if (currentlyFullscreen === target && !syncCreator && !syncSkill) return;
+
+  animateLayoutTransition(() => {
+    document.body.classList.toggle('genai-fullscreen', target);
+    if (fsBtn) fsBtn.title = target ? 'Collapse from fullscreen' : 'Expand to fullscreen';
+    if (syncCreator) syncCreatorUI({ skipReflow: true });
+    if (syncSkill && window.syncSkillCreatorUI) window.syncSkillCreatorUI({ skipReflow: true });
+  }, { targets: 'both' });
+
+  requestAnimationFrame(() => {
+    updateGenAIFeaturesPodWidth();
+    updateGenAIDockLayout(true);
+  });
+
+  if (currentlyFullscreen !== target) {
+    window.dispatchEvent(new CustomEvent('genai-fullscreen-changed', { detail: { isFullscreen: target } }));
+  }
+}
+
+export function openGenAIPanel() {
+  const alreadyOpen = document.body.classList.contains('genai-sidebar-open');
+  const applyOpen = () => {
+    document.body.classList.remove('ai-sidebar-open');
+    const commentsSidebar = document.getElementById('ai-comments-sidebar');
+    if (commentsSidebar) commentsSidebar.classList.add('hidden');
+    const genaiSidebar = document.getElementById('genai-sidebar');
+    if (genaiSidebar) genaiSidebar.classList.remove('hidden');
+
+    document.body.classList.add('genai-sidebar-open');
+  };
+
+  if (alreadyOpen) {
+    applyOpen();
+  } else {
+    animateLayoutTransition(applyOpen, { targets: 'main' });
+  }
+
   const headerToggleBtn = document.getElementById('btn-toggle-genai-header');
   if (headerToggleBtn) headerToggleBtn.title = 'Close GenAI Assistant';
   renderMessages();
@@ -10093,7 +11594,18 @@ export function openGenAIPanel() {
 
 export function closeGenAIPanel() {
   closeGenaiChatMenu();
-  document.body.classList.remove('genai-sidebar-open');
+  const isOpen = document.body.classList.contains('genai-sidebar-open');
+  const isFs = document.body.classList.contains('genai-fullscreen');
+  if (!isOpen && !isFs) return;
+
+  animateLayoutTransition(() => {
+    document.body.classList.remove('genai-sidebar-open');
+    if (isFs) {
+      document.body.classList.remove('genai-fullscreen');
+      syncCreatorUI({ skipReflow: true });
+      if (window.syncSkillCreatorUI) window.syncSkillCreatorUI({ skipReflow: true });
+    }
+  }, { targets: isFs ? 'both' : 'main' });
 }
 
 // ─── Used by chat.js to notify GenAI that a vibe response arrived ─────
@@ -10685,12 +12197,17 @@ export async function renderAllSkillsList() {
 
   container.innerHTML = list.map(s => {
     const isAct = activeSkills.includes(s.filename);
-    const format = s.filename.toLowerCase().endsWith('.json') ? 'json' : 'txt';
+    const format = s.is_folder
+      ? `Folder · ${s.file_count || 0} file${(s.file_count || 0) === 1 ? '' : 's'}`
+      : (s.filename.toLowerCase().endsWith('.json') ? 'json' : (s.filename.toLowerCase().endsWith('.md') ? 'md' : 'txt'));
+    const folderIcon = s.is_folder
+      ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 13px; height: 13px; flex-shrink: 0; opacity: 0.85;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`
+      : '';
     
     return `
       <div class="dropdown-option skill-all-list-item ${isAct ? 'active' : ''}" data-id="${escapeHtml(s.filename)}" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: var(--radius-sm); border: none; background: transparent; cursor: pointer; width: 100%; text-align: left; transition: background var(--transition-fast);">
         <div style="display: flex; flex-direction: column; gap: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; padding-right: 8px;">
-          <span style="font-weight: 500; font-size: var(--text-sm); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(s.name)}</span>
+          <span style="display: flex; align-items: center; gap: 6px; font-weight: 500; font-size: var(--text-sm); color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${folderIcon}<span style="overflow: hidden; text-overflow: ellipsis;">${escapeHtml(s.name)}</span></span>
           <span style="font-size: 11px; color: var(--text-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escapeHtml(format)}</span>
         </div>
         <label class="toggle-switch small" style="pointer-events: none; flex-shrink: 0;">
@@ -10813,6 +12330,7 @@ async function renameGenaiChatNative(chatId) {
     renderRecentChatsList();
     if (currentGenaiSessionId === chatId) {
       updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
     }
   }
 }
@@ -10830,6 +12348,7 @@ async function aiRenameGenaiChatNative(chatId) {
 
   if (String(currentGenaiSessionId) === String(chatId)) {
     updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
   }
 
   try {
@@ -10857,6 +12376,7 @@ async function aiRenameGenaiChatNative(chatId) {
   renderRecentChatsList();
   if (String(currentGenaiSessionId) === String(chatId)) {
     updateGenAIHeaderTitle();
+    if (window.refreshSkillStudioChatState) window.refreshSkillStudioChatState();
   }
 }
 

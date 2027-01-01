@@ -1157,7 +1157,7 @@ export function isBudgetExceededMessage(text) {
 /**
  * Generate thinking block HTML structure
  */
-export function createThinkingBlockHTML(thinkingText, isActive, isGLM = false, thinkingTime = 0, reasoningEffortSetting = null, maxTokens = null, cognitiveState = '', promptProgress = null) {
+export function createThinkingBlockHTML(thinkingText, isActive, isGLM = false, thinkingTime = 0, reasoningEffortSetting = null, maxTokens = null, cognitiveState = '', promptProgress = null, elementId = 'genai-thinking-snippets') {
   const settings = settingsStore.get() || {};
   const effort = reasoningEffortSetting || settings.reasoning_effort || 'high';
 
@@ -1217,7 +1217,8 @@ export function createThinkingBlockHTML(thinkingText, isActive, isGLM = false, t
     const mTokens = maxTokens || settings.max_tokens || settings.genai_max_tokens || 2048;
     const cogAttr = cognitiveState ? ` cognitive-state="${escapeHtml(cognitiveState)}"` : '';
     const progressAttr = promptProgress ? ` prompt-progress="${escapeHtml(typeof promptProgress === 'object' ? JSON.stringify(promptProgress) : String(promptProgress))}"` : '';
-    return `<div class="thinking-inline thinking-inline-active system-timeline-item"><div class="thinking-inline-header"><thinking-snippets id="genai-thinking-snippets" thoughts="${escapedThoughts}" effort="${effort}" max-tokens="${mTokens}"${cogAttr}${progressAttr}></thinking-snippets></div></div>`;
+    const idAttr = elementId ? ` id="${escapeHtml(elementId)}"` : '';
+    return `<div class="thinking-inline thinking-inline-active system-timeline-item"><div class="thinking-inline-header"><thinking-snippets${idAttr} thoughts="${escapedThoughts}" effort="${effort}" max-tokens="${mTokens}"${cogAttr}${progressAttr}></thinking-snippets></div></div>`;
   }
   let doneText = '';
   if (thinkingTime >= 5) {
@@ -1501,20 +1502,21 @@ class ThinkingSnippets extends HTMLElement {
   }
 
   setCognitiveState(state) {
-    this._cognitiveState = state || 'none';
+    const next = state || 'none';
+    this._cognitiveState = next;
     if (!this.header) return;
 
     this.header.classList.remove('is-recalling', 'is-remembering', 'is-working');
 
-    if (state === 'recalling') {
+    if (next === 'recalling') {
       this.header.classList.add('is-recalling');
-    } else if (state === 'remembering') {
+    } else if (next === 'remembering') {
       this.header.classList.add('is-remembering');
-    } else if (state === 'working') {
+    } else if (next === 'working') {
       this.header.classList.add('is-working');
-    } else if (state === 'thinking') {
+    } else if (next === 'thinking') {
       this.transformToThinking();
-    } else if (state === 'processing') {
+    } else if (next === 'processing') {
       this.hasThoughts = false;
       this._isPrefilling = false;
       if (this._prefillTimer) {
@@ -1523,6 +1525,17 @@ class ThinkingSnippets extends HTMLElement {
       }
       this.header.classList.add('is-processing');
       this.header.classList.remove('is-thinking', 'is-prefilling');
+    } else {
+      if (this.hasThoughts) {
+        this.header.classList.add('is-thinking');
+        this.header.classList.remove('is-processing', 'is-prefilling');
+      } else if (this._isPrefilling) {
+        this.header.classList.add('is-prefilling');
+        this.header.classList.remove('is-processing', 'is-thinking');
+      } else {
+        this.header.classList.add('is-processing');
+        this.header.classList.remove('is-thinking', 'is-prefilling');
+      }
     }
     this.adjustBubbleWidth();
   }
@@ -1642,7 +1655,7 @@ class ThinkingSnippets extends HTMLElement {
   }
 
   getBubble() {
-    return this.closest('.genai-msg-bubble') || this.closest('.message-content');
+    return this.closest('.genai-step-bubble') || this.closest('.genai-msg-bubble') || this.closest('.message-content');
   }
 
   disconnectedCallback() {
@@ -2085,9 +2098,19 @@ if (!customElements.get('glm-thinking-snippets')) {
   customElements.define('glm-thinking-snippets', GLMThinkingSnippets);
 }
 
-export function smoothResize(el, updateFn) {
+export function smoothResize(el, updateFn, options = {}) {
   if (!el) return updateFn();
-  
+
+  const { fromRect = null, durationMs = null } = options || {};
+
+  // Cancel any in-flight step entrance or previous resize cleanup so listeners never collide
+  if (typeof el._cancelStepEnter === 'function') {
+    el._cancelStepEnter();
+  }
+  if (typeof el._smoothResizeCleanup === 'function') {
+    el._smoothResizeCleanup(false);
+  }
+
   const innerText = el.querySelector('.message-text, .genai-msg-text-container');
   if (innerText) {
     innerText.style.width = '';
@@ -2095,60 +2118,118 @@ export function smoothResize(el, updateFn) {
     innerText.style.maxWidth = '';
   }
 
-  const startRect = el.getBoundingClientRect();
+  const startRect = fromRect || el.getBoundingClientRect();
   const startWidth = startRect.width;
   const startHeight = startRect.height;
-  
+  const wasThinkingOnly = el.classList.contains('thinking-only');
+
   el.style.transition = 'none';
   el.style.width = 'fit-content';
   el.style.height = 'auto';
   el.style.minHeight = '0';
-  
+
   updateFn();
-  
+
+  const isNowThinkingOnly = el.classList.contains('thinking-only');
   const endRect = el.getBoundingClientRect();
   const endWidth = endRect.width;
   const endHeight = endRect.height;
-  
-  if (Math.abs(startWidth - endWidth) < 1 && Math.abs(startHeight - endHeight) < 1) {
+
+  const dw = Math.abs(startWidth - endWidth);
+  const dh = Math.abs(startHeight - endHeight);
+
+  if (startWidth < 1 && startHeight < 1) {
+    el.style.width = '';
+    el.style.height = '';
+    el.style.minHeight = '';
     el.style.transition = '';
     return;
   }
-  
-  if (innerText) {
+
+  if (dw < 1 && dh < 1) {
+    el.style.width = '';
+    el.style.height = '';
+    el.style.minHeight = '';
+    el.style.transition = '';
+    return;
+  }
+
+  const latestInnerText = el.querySelector('.message-text, .genai-msg-text-container');
+  if (latestInnerText && !isNowThinkingOnly) {
     const computed = window.getComputedStyle(el);
     const padL = parseFloat(computed.paddingLeft) || 0;
     const padR = parseFloat(computed.paddingRight) || 0;
     const borderL = parseFloat(computed.borderLeftWidth) || 0;
     const borderR = parseFloat(computed.borderRightWidth) || 0;
-    const targetW = Math.ceil(endWidth - padL - padR - borderL - borderR + 2);
-    innerText.style.minWidth = targetW + 'px';
-    innerText.style.maxWidth = 'none';
+    const targetW = Math.max(0, Math.ceil(endWidth - padL - padR - borderL - borderR + 2));
+    latestInnerText.style.minWidth = targetW + 'px';
+    latestInnerText.style.maxWidth = 'none';
   }
 
+  const isMorphTransition = wasThinkingOnly !== isNowThinkingOnly || !!fromRect;
+  const resolvedDuration = durationMs ?? (isMorphTransition ? 340 : (dh > 28 || dw > 60 ? 250 : 200));
+  const curve = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+  el.style.overflow = 'hidden';
   el.style.width = startWidth + 'px';
   el.style.height = startHeight + 'px';
-  void el.offsetHeight; // force reflow
-  
-  // Use a fast, fluid transition (180ms) so tokens stream smoothly without lagging
-  el.style.transition = 'width 0.18s cubic-bezier(0.16, 1, 0.3, 1), height 0.18s cubic-bezier(0.16, 1, 0.3, 1)';
+  void el.offsetHeight; // commit starting geometry
+
+  el.style.transition = [
+    `width ${resolvedDuration}ms ${curve}`,
+    `height ${resolvedDuration}ms ${curve}`,
+    `padding ${resolvedDuration}ms ${curve}`,
+    `border-radius ${resolvedDuration}ms ${curve}`,
+    `background-color ${resolvedDuration}ms ease`,
+    `border-color ${resolvedDuration}ms ease`,
+  ].join(', ');
   el.style.width = endWidth + 'px';
   el.style.height = endHeight + 'px';
 
-  el.addEventListener('transitionend', function handler(e) {
+  const token = (el._smoothResizeToken || 0) + 1;
+  el._smoothResizeToken = token;
+
+  let timer = null;
+  const cleanup = (restoreStyles = true) => {
+    if (el._smoothResizeToken !== token && restoreStyles) return;
+    el.removeEventListener('transitionend', onEnd);
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (el._smoothResizeCleanup === cleanup) {
+      el._smoothResizeCleanup = null;
+    }
+    if (restoreStyles) {
+      el.style.width = '';
+      el.style.height = '';
+      el.style.minHeight = '';
+      el.style.overflow = '';
+      el.style.transition = '';
+      const activeInner = el.querySelector('.message-text, .genai-msg-text-container');
+      if (activeInner) {
+        activeInner.style.width = '';
+        activeInner.style.minWidth = '';
+        activeInner.style.maxWidth = '';
+      }
+    }
+  };
+
+  let endedProps = 0;
+  const expectedProps = (dw >= 1 ? 1 : 0) + (dh >= 1 ? 1 : 0);
+  const onEnd = (e) => {
     if (e.target !== el) return;
     if (e.propertyName === 'width' || e.propertyName === 'height') {
-      el.style.width = 'fit-content';
-      el.style.height = 'auto';
-      el.style.transition = '';
-      if (innerText) {
-        innerText.style.width = '';
-        innerText.style.minWidth = '';
-        innerText.style.maxWidth = '';
+      endedProps++;
+      if (endedProps >= expectedProps) {
+        cleanup(true);
       }
-      el.removeEventListener('transitionend', handler);
     }
-  });
+  };
+
+  el._smoothResizeCleanup = cleanup;
+  el.addEventListener('transitionend', onEnd);
+  timer = setTimeout(() => cleanup(true), resolvedDuration + 60);
 }
 
 /**

@@ -13,7 +13,7 @@ export const groupTool = {
   name: 'group',
   label: 'Groups',
   description: 'List, create, switch, manage members, or read history of multi-character group chats. Do NOT switch to a group chat unless explicitly requested.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode,
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode,
   actions: {
     list: {
       summary: 'List all group chats (optionally filtered by `query`).',
@@ -230,7 +230,7 @@ export const gameTool = {
   name: 'game',
   label: 'Games',
   description: 'Interact with VibeChatting interactive RPG text-adventure sessions (list, create, switch, inspect state, play a turn, rename).',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode,
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode,
   actions: {
     list: {
       summary: 'List all RPG game saves.',

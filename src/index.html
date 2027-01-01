@@ -544,7 +544,26 @@
               </div>
             </div>
 
-            <!-- Floating Liquid Glass Dock (4 Pods) -->
+            <!-- Floating Skill Studio Mini-Bar (shown when Studio is active & collapsed/minimized — never blocks chat input!) -->
+          <div id="genai-skill-studio-mini-bar" class="skill-studio-mini-bar hidden">
+            <div class="skill-studio-mini-info">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;opacity:0.85;">
+                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+              </svg>
+              <span id="skill-studio-mini-name" class="skill-studio-mini-name">Untitled skill</span>
+              <span id="skill-studio-mini-meta" class="skill-studio-mini-meta">1 line</span>
+            </div>
+            <div class="skill-studio-mini-actions">
+              <button id="btn-genai-expand-skill-creation" class="skill-studio-mini-open-btn" type="button">Open Studio</button>
+              <button id="btn-skill-studio-mini-exit" class="skill-studio-mini-close-btn" type="button" title="Exit Skill Studio">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Floating Liquid Glass Dock (4 Pods) -->
             <div id="chat-input-dock" class="chat-input-dock is-inline">
               <!-- Pod 1: Tools (Plus + Settings) -->
               <div class="chat-pod chat-pod-tools" id="chat-pod-tools">
@@ -591,20 +610,44 @@
                           </span>
                           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><polyline points="9 18 15 12 9 6"/></svg>
                         </button>
+                        <button id="btn-chat-plus-knowledge" class="dropdown-option" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: var(--radius-sm); border: none; background: transparent; cursor: pointer; width: 100%; text-align: left;">
+                          <span style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px;">
+                            <span style="font-weight: 500; font-size: var(--text-sm); color: var(--text-primary);">Knowledge</span>
+                            <span style="font-size: 11px; color: var(--text-tertiary);">Folder Skills · RAG</span>
+                          </span>
+                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><polyline points="9 18 15 12 9 6"/></svg>
+                        </button>
                       </div>
-                      <div id="chat-plus-lorebooks-view" style="width: 50%; padding: 0; flex-shrink: 0; display: flex; flex-direction: column; box-sizing: border-box;">
-                        <div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border-light); cursor: pointer; background: var(--bg-tertiary);" id="btn-chat-lorebooks-back" class="hover-bg-light">
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><polyline points="15 18 9 12 15 6"/></svg>
-                          <span style="font-weight: 600; font-size: var(--text-xs); color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em;">Back</span>
+                      <div id="chat-plus-subpage-slot" style="width: 50%; padding: 0; flex-shrink: 0; display: flex; flex-direction: column; box-sizing: border-box;">
+                        <div id="chat-plus-lorebooks-view" style="width: 100%; padding: 0; display: flex; flex-direction: column; box-sizing: border-box;">
+                          <div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border-light); cursor: pointer; background: var(--bg-tertiary);" id="btn-chat-lorebooks-back" class="hover-bg-light">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><polyline points="15 18 9 12 15 6"/></svg>
+                            <span style="font-weight: 600; font-size: var(--text-xs); color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em;">Back</span>
+                          </div>
+                          <div style="padding: 6px; display: flex; flex-direction: column; gap: 2px;" id="chat-lorebooks-list">
+                            <!-- Favorite lorebooks injected here -->
+                          </div>
+                          <div style="padding: 6px; border-top: 1px solid var(--border-light);">
+                            <button id="btn-chat-lorebooks-manage" class="dropdown-option" style="width: 100%; text-align: center; border-radius: var(--radius-sm); border: none; background: transparent; cursor: pointer; padding: 8px 12px; display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 600; color: var(--text-accent);">
+                              <span>Manage</span>
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+                            </button>
+                          </div>
                         </div>
-                        <div style="padding: 6px; display: flex; flex-direction: column; gap: 2px;" id="chat-lorebooks-list">
-                          <!-- Favorite lorebooks injected here -->
-                        </div>
-                        <div style="padding: 6px; border-top: 1px solid var(--border-light);">
-                          <button id="btn-chat-lorebooks-manage" class="dropdown-option" style="width: 100%; text-align: center; border-radius: var(--radius-sm); border: none; background: transparent; cursor: pointer; padding: 8px 12px; display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 600; color: var(--text-accent);">
-                            <span>Manage</span>
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-                          </button>
+                        <div id="chat-plus-knowledge-view" class="hidden" style="width: 100%; padding: 0; display: flex; flex-direction: column; box-sizing: border-box;">
+                          <div style="display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border-light); cursor: pointer; background: var(--bg-tertiary);" id="btn-chat-knowledge-back" class="hover-bg-light">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><polyline points="15 18 9 12 15 6"/></svg>
+                            <span style="font-weight: 600; font-size: var(--text-xs); color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.05em;">Knowledge</span>
+                          </div>
+                          <div style="padding: 6px; display: flex; flex-direction: column; gap: 2px; max-height: 240px; overflow-y: auto;" id="chat-knowledge-list">
+                            <!-- Folder & custom skills injected here -->
+                          </div>
+                          <div style="padding: 6px; border-top: 1px solid var(--border-light);">
+                            <button id="btn-chat-knowledge-manage" class="dropdown-option" style="width: 100%; text-align: center; border-radius: var(--radius-sm); border: none; background: transparent; cursor: pointer; padding: 8px 12px; display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 600; color: var(--text-accent);">
+                              <span>Manage Skills</span>
+                              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -648,17 +691,19 @@
                       </svg>
                     </button>
                     <div id="thinking-effort-dropdown" class="thinking-effort-dropdown hidden">
-                      <div class="effort-option" data-value="none">None</div>
-                      <div class="effort-option" data-value="minimal">Minimal</div>
-                      <div class="effort-option" data-value="low">Low</div>
-                      <div class="effort-option" data-value="medium">Medium</div>
-                      <div class="effort-option" data-value="high">High</div>
-                      <div class="effort-option" data-value="max">Max</div>
-                      <div class="effort-option" data-value="xhigh">xHigh</div>
-                      <div style="height: 1px; background: var(--border-light); margin: 4px 0;"></div>
-                      <div id="chat-preserve-thinking-toggle-row" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; cursor: pointer;" class="hover-bg-light">
-                        <span style="font-size: var(--text-sm); font-weight: 500;">Preserve thinking</span>
-                        <label class="toggle-switch small" style="pointer-events: none; flex-shrink: 0;">
+                      <div class="thinking-effort-list">
+                        <div class="effort-option" data-value="none">None</div>
+                        <div class="effort-option" data-value="minimal">Minimal</div>
+                        <div class="effort-option" data-value="low">Low</div>
+                        <div class="effort-option" data-value="medium">Medium</div>
+                        <div class="effort-option" data-value="high">High</div>
+                        <div class="effort-option" data-value="max">Max</div>
+                        <div class="effort-option" data-value="xhigh">xHigh</div>
+                      </div>
+                      <div class="thinking-dropdown-divider"></div>
+                      <div id="chat-preserve-thinking-toggle-row" class="thinking-toggle-row">
+                        <span class="thinking-toggle-label">Preserve thinking</span>
+                        <label class="toggle-switch tiny" aria-hidden="true">
                           <input type="checkbox" id="chat-preserve-thinking-toggle-check" />
                           <span class="toggle-slider"></span>
                         </label>
@@ -668,6 +713,9 @@
 
                   <!-- Active Lorebooks Indicators Container -->
                   <div id="active-lorebooks-container" class="active-lorebooks-container"></div>
+
+                  <!-- Active Knowledge Skills Indicators Container -->
+                  <div id="active-knowledge-container" class="active-knowledge-container"></div>
 
                   <!-- Active /dice Roll Pill inside Pod 2 -->
                   <div id="chat-dice-container" class="chat-dice-container hidden">
@@ -1336,10 +1384,10 @@
       </aside>
 
 
-      <!-- ─── GenAI Skill Creator Panel ──────────────────────────────── -->
+      <!-- ─── GenAI Skill Studio Panel ──────────────────────────────── -->
       <aside id="genai-skill-creator-panel" class="genai-skill-creator-panel hidden">
-        <div class="genai-split-header">
-          <div class="genai-split-title-pill">
+        <div class="genai-split-header skill-studio-header">
+          <div class="genai-split-title-pill skill-studio-title-pill">
             <div class="cloud-progressive-blur" aria-hidden="true">
               <span class="c-layer c-layer--1"></span>
               <span class="c-layer c-layer--2"></span>
@@ -1347,40 +1395,176 @@
               <span class="c-layer c-layer--4"></span>
               <span class="c-layer c-layer--5"></span>
             </div>
-            <svg viewBox="0 0 24 24" fill="none" stroke="var(--text-accent)" stroke-width="2" style="width: 17px; height: 17px; flex-shrink: 0;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 16px; height: 16px; flex-shrink: 0; opacity: 0.9;">
               <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
             </svg>
-            <span>Skill Creator</span>
+            <span>Skill Studio</span>
+            <span id="skill-studio-dirty-dot" class="skill-studio-dirty-dot hidden" title="Unsaved changes"></span>
           </div>
-          <button class="btn-icon genai-glass-circle-btn" id="btn-close-skill-creator" title="Close panel">
-            <div class="cloud-progressive-blur" aria-hidden="true">
-              <span class="c-layer c-layer--1"></span>
-              <span class="c-layer c-layer--2"></span>
-              <span class="c-layer c-layer--3"></span>
-              <span class="c-layer c-layer--4"></span>
-              <span class="c-layer c-layer--5"></span>
+
+          <div class="skill-studio-header-actions">
+            <!-- Load / Switch Skill Popover Trigger -->
+            <div class="skill-studio-popover-anchor">
+              <button class="btn-icon genai-glass-circle-btn skill-studio-icon-btn" id="btn-skill-studio-switcher" type="button" title="Load or switch skill">
+                <div class="cloud-progressive-blur" aria-hidden="true">
+                  <span class="c-layer c-layer--1"></span><span class="c-layer c-layer--2"></span><span class="c-layer c-layer--3"></span><span class="c-layer c-layer--4"></span><span class="c-layer c-layer--5"></span>
+                </div>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                </svg>
+              </button>
+              <div id="skill-studio-switcher-popover" class="skill-studio-popover hidden">
+                <div class="skill-studio-popover-header">
+                  <span>Open Skill</span>
+                  <button id="btn-skill-studio-new-blank" class="skill-studio-popover-action" type="button">+ New blank</button>
+                </div>
+                <div id="skill-studio-switcher-list" class="skill-studio-popover-list"></div>
+              </div>
             </div>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
-            </svg>
-          </button>
+
+            <!-- Undo / Redo -->
+            <button class="btn-icon genai-glass-circle-btn skill-studio-icon-btn" id="btn-skill-studio-undo" type="button" title="Undo (Ctrl+Z)" disabled>
+              <div class="cloud-progressive-blur" aria-hidden="true">
+                <span class="c-layer c-layer--1"></span><span class="c-layer c-layer--2"></span><span class="c-layer c-layer--3"></span><span class="c-layer c-layer--4"></span><span class="c-layer c-layer--5"></span>
+              </div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>
+              </svg>
+            </button>
+            <button class="btn-icon genai-glass-circle-btn skill-studio-icon-btn" id="btn-skill-studio-redo" type="button" title="Redo (Ctrl+Y)" disabled>
+              <div class="cloud-progressive-blur" aria-hidden="true">
+                <span class="c-layer c-layer--1"></span><span class="c-layer c-layer--2"></span><span class="c-layer c-layer--3"></span><span class="c-layer c-layer--4"></span><span class="c-layer c-layer--5"></span>
+              </div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/>
+              </svg>
+            </button>
+
+            <!-- Detach into fresh chat -->
+            <button class="btn-icon genai-glass-circle-btn skill-studio-icon-btn" id="btn-skill-studio-fresh-chat" type="button" title="Move draft to a fresh GenAI chat">
+              <div class="cloud-progressive-blur" aria-hidden="true">
+                <span class="c-layer c-layer--1"></span><span class="c-layer c-layer--2"></span><span class="c-layer c-layer--3"></span><span class="c-layer c-layer--4"></span><span class="c-layer c-layer--5"></span>
+              </div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/>
+              </svg>
+            </button>
+
+            <!-- Minimize panel (keeps Studio active in chat) -->
+            <button class="btn-icon genai-glass-circle-btn skill-studio-icon-btn" id="btn-close-skill-creator" type="button" title="Minimize editor panel">
+              <div class="cloud-progressive-blur" aria-hidden="true">
+                <span class="c-layer c-layer--1"></span><span class="c-layer c-layer--2"></span><span class="c-layer c-layer--3"></span><span class="c-layer c-layer--4"></span><span class="c-layer c-layer--5"></span>
+              </div>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="15 18 9 12 15 6"/>
+              </svg>
+            </button>
+          </div>
         </div>
 
-        <div class="genai-split-body">
-          <!-- Skill Name -->
-          <div class="skill-creator-name-wrap">
-            <input
-              type="text"
-              id="skill-creator-name-input"
-              class="skill-creator-name-input"
-              placeholder="Skill name..."
-              autocomplete="off"
-            />
+        <div class="genai-split-body skill-studio-body">
+          <!-- Document Identity & Toolbar Card -->
+          <div class="skill-studio-meta-card">
+            <div class="skill-studio-title-row">
+              <input
+                type="text"
+                id="skill-creator-name-input"
+                class="skill-creator-name-input"
+                placeholder="Untitled skill..."
+                autocomplete="off"
+              />
+              <div class="skill-studio-segmented" id="skill-studio-format-switch" role="group" aria-label="Skill format">
+                <button type="button" class="skill-seg-btn active" data-format="txt">.txt</button>
+                <button type="button" class="skill-seg-btn" data-format="json">.json</button>
+              </div>
+            </div>
+
+            <div class="skill-studio-toolbar-row">
+              <div class="skill-studio-segmented" id="skill-studio-view-switch" role="group" aria-label="Editor view">
+                <button type="button" class="skill-seg-btn active" data-view="lines">Lines</button>
+                <button type="button" class="skill-seg-btn" data-view="raw">Raw</button>
+                <button type="button" class="skill-seg-btn" data-view="preview">Preview</button>
+              </div>
+
+              <div class="skill-studio-meta-right">
+                <button type="button" id="btn-skill-studio-format-json" class="skill-studio-micro-btn hidden" title="Validate & prettify JSON">
+                  <span id="skill-studio-json-dot" class="skill-json-dot"></span>
+                  <span id="skill-studio-json-label">Format JSON</span>
+                </button>
+                <span id="skill-studio-stats" class="skill-studio-stats">1 line · ~0 tok</span>
+                <button type="button" id="btn-skill-studio-copy" class="skill-studio-micro-icon" title="Copy skill text">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
           </div>
 
-          <!-- Lines editor -->
-          <div id="skill-creator-lines-container" class="skill-creator-lines-container">
-            <!-- Lines injected by JS -->
+          <!-- Quick AI Co-Author Bar -->
+          <div class="skill-studio-ai-bar">
+            <button type="button" id="btn-skill-ai-distill" class="skill-ai-chip" title="Extract rules & knowledge from this conversation into the skill">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+              </svg>
+              <span>From this chat</span>
+            </button>
+
+            <div class="skill-studio-popover-anchor">
+              <button type="button" id="btn-skill-templates-toggle" class="skill-ai-chip" title="Insert a structured starter template">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/>
+                </svg>
+                <span>Templates</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="skill-chip-chevron">
+                  <polyline points="6 9 12 15 18 9"/>
+                </svg>
+              </button>
+              <div id="skill-studio-templates-popover" class="skill-studio-popover skill-studio-templates-popover hidden">
+                <div class="skill-studio-popover-header">
+                  <span>Starter Blueprints</span>
+                </div>
+                <div id="skill-studio-templates-list" class="skill-studio-popover-list"></div>
+              </div>
+            </div>
+
+            <button type="button" id="btn-skill-ai-polish" class="skill-ai-chip" title="Ask GenAI to tighten wording, remove fluff, and improve adherence">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/>
+              </svg>
+              <span>Polish &amp; tighten</span>
+            </button>
+
+            <button type="button" id="btn-skill-ai-examples" class="skill-ai-chip" title="Ask GenAI to add crisp Do / Don't examples">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+              </svg>
+              <span>Add examples</span>
+            </button>
+          </div>
+
+          <!-- Editor Workspace Canvas -->
+          <div class="skill-studio-canvas">
+            <!-- Lines View -->
+            <div id="skill-creator-lines-container" class="skill-creator-lines-container">
+              <!-- Lines injected by JS -->
+            </div>
+
+            <!-- Raw Text / JSON View -->
+            <div id="skill-studio-raw-wrap" class="skill-studio-raw-wrap hidden">
+              <pre id="skill-studio-raw-gutter" class="skill-studio-raw-gutter" aria-hidden="true">1</pre>
+              <textarea
+                id="skill-studio-raw-input"
+                class="skill-studio-raw-input"
+                spellcheck="false"
+                placeholder="Write or paste your full skill document here..."
+              ></textarea>
+            </div>
+
+            <!-- Preview View -->
+            <div id="skill-studio-preview-wrap" class="skill-studio-preview-wrap hidden">
+              <div id="skill-studio-preview-content" class="skill-studio-preview-content"></div>
+            </div>
           </div>
         </div>
 
@@ -1394,12 +1578,17 @@
               <span class="c-layer c-layer--4"></span>
               <span class="c-layer c-layer--5"></span>
             </div>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-            </svg>
-            <span>Discard</span>
+            <span id="skill-creator-discard-label">Exit</span>
           </button>
+
+          <label class="skill-studio-activate-toggle" title="Automatically activate this skill in the current chat when saved">
+            <input type="checkbox" id="skill-studio-auto-activate" checked />
+            <span class="skill-studio-activate-pill">
+              <span class="skill-studio-activate-dot"></span>
+              <span>Use in chat</span>
+            </span>
+          </label>
+
           <button id="btn-skill-creator-save" class="genai-glass-pill-btn genai-glass-pill-primary skill-creator-btn-save" type="button">
             <div class="cloud-progressive-blur" aria-hidden="true">
               <span class="c-layer c-layer--1"></span>
@@ -1408,10 +1597,10 @@
               <span class="c-layer c-layer--4"></span>
               <span class="c-layer c-layer--5"></span>
             </div>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:15px;height:15px;">
-              <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;">
+              <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>
             </svg>
-            <span>Save to Skills</span>
+            <span id="skill-creator-save-label">Save Skill</span>
           </button>
         </div>
       </aside>
@@ -1628,6 +1817,25 @@
           <!-- Floating Image Preview Strip -->
           <div id="genai-image-preview-container" class="genai-image-preview-container hidden"></div>
 
+          <!-- Floating Skill Studio Mini-Bar (shown when Studio is active & collapsed/minimized — never blocks chat input!) -->
+          <div id="genai-skill-studio-mini-bar" class="skill-studio-mini-bar hidden">
+            <div class="skill-studio-mini-info">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;opacity:0.85;">
+                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+              </svg>
+              <span id="skill-studio-mini-name" class="skill-studio-mini-name">Untitled skill</span>
+              <span id="skill-studio-mini-meta" class="skill-studio-mini-meta">1 line</span>
+            </div>
+            <div class="skill-studio-mini-actions">
+              <button id="btn-genai-expand-skill-creation" class="skill-studio-mini-open-btn" type="button">Open Studio</button>
+              <button id="btn-skill-studio-mini-exit" class="skill-studio-mini-close-btn" type="button" title="Exit Skill Studio">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+                </svg>
+              </button>
+            </div>
+          </div>
+
           <!-- Floating Liquid Glass Dock (4 Pods) -->
           <div id="genai-input-dock" class="chat-input-dock genai-input-dock is-stacked genai-input-row">
             <!-- Pod 1: Tools (Plus Popover) -->
@@ -1657,8 +1865,8 @@
                       </button>
                       <button id="btn-genai-create-skill" class="dropdown-option genai-plus-option" type="button">
                         <span class="genai-plus-option-text">
-                          <span class="genai-plus-option-title">Create Skill</span>
-                          <span class="genai-plus-option-desc">AI-assisted editor</span>
+                          <span class="genai-plus-option-title">Skill Studio</span>
+                          <span class="genai-plus-option-desc">Create or edit in this chat</span>
                         </span>
                       </button>
                       <button id="btn-genai-upload-image" class="dropdown-option genai-plus-option" type="button">
@@ -1766,51 +1974,55 @@
                     </svg>
                   </button>
                   <div id="genai-thinking-effort-dropdown" class="thinking-effort-dropdown hidden">
-                    <div class="effort-option" data-value="none">None</div>
-                    <div class="effort-option" data-value="minimal">Minimal</div>
-                    <div class="effort-option" data-value="low">Low</div>
-                    <div class="effort-option" data-value="medium">Medium</div>
-                    <div class="effort-option" data-value="high">High</div>
-                    <div class="effort-option" data-value="max">Max</div>
-                    <div class="effort-option" data-value="xhigh">xHigh</div>
-                    <div style="height: 1px; background: var(--border-light); margin: 4px 0;"></div>
-                    <div id="genai-extended-thinking-toggle-row" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; cursor: pointer;" class="hover-bg-light">
-                      <span style="display: flex; align-items: center; gap: 4px; font-size: var(--text-sm); font-weight: 500;">
-                        Extended
-                        <span data-tooltip="Включает режим расширенного мышления: нейросеть сначала напишет короткий ответ, а затем перейдет к скрытым рассуждениям перед окончательным ответом." style="color: var(--text-tertiary); cursor: help; display: flex; align-items: center;">
-                          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 14px; height: 14px;"><circle cx="12" cy="12" r="10"></circle><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
-                        </span>
-                      </span>
-                      <label class="toggle-switch small" style="pointer-events: none;">
-                        <input type="checkbox" id="genai-extended-thinking-toggle-check" />
+                    <div class="thinking-effort-list">
+                      <div class="effort-option" data-value="none">None</div>
+                      <div class="effort-option" data-value="minimal">Minimal</div>
+                      <div class="effort-option" data-value="low">Low</div>
+                      <div class="effort-option" data-value="medium">Medium</div>
+                      <div class="effort-option" data-value="high">High</div>
+                      <div class="effort-option" data-value="max">Max</div>
+                      <div class="effort-option" data-value="xhigh">xHigh</div>
+                    </div>
+                    <div class="thinking-dropdown-divider"></div>
+                    <div id="genai-preserve-thinking-toggle-row" class="thinking-toggle-row">
+                      <span class="thinking-toggle-label">Preserve thinking</span>
+                      <label class="toggle-switch tiny" aria-hidden="true">
+                        <input type="checkbox" id="genai-preserve-thinking-toggle-check" />
                         <span class="toggle-slider"></span>
                       </label>
                     </div>
-                    <div style="height: 1px; background: var(--border-light); margin: 4px 0;"></div>
-                    <div id="genai-thinking-more-btn" class="effort-option" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; user-select: none;">
-                      <span style="font-weight: 500;">More</span>
-                      <svg id="genai-thinking-more-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width:10px;height:10px;transform: rotate(0deg); transition: transform 0.2s;">
+                    <div class="thinking-dropdown-divider"></div>
+                    <button type="button" id="genai-thinking-more-btn" class="thinking-more-btn" aria-expanded="false" aria-controls="genai-thinking-more-container">
+                      <span class="thinking-more-label">Outdated</span>
+                      <svg id="genai-thinking-more-arrow" class="thinking-more-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="6 9 12 15 18 9"/>
                       </svg>
-                    </div>
-                    <div id="genai-thinking-more-container" class="hidden" style="border-top: 1px solid var(--border-light); padding-top: 4px; display: flex; flex-direction: column;">
-                      <div id="genai-refine-thoughts-toggle-row" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; cursor: pointer;" class="hover-bg-light">
-                        <span style="font-size: var(--text-sm); font-weight: 500;">Refine thoughts</span>
-                        <label class="toggle-switch small" style="pointer-events: none;">
+                    </button>
+                    <div id="genai-thinking-more-container" class="thinking-more-container hidden">
+                      <div id="genai-extended-thinking-toggle-row" class="thinking-toggle-row">
+                        <span class="thinking-toggle-label">
+                          <span>Extended</span>
+                          <span class="thinking-option-hint" data-tooltip="Enables extended thinking: the model first writes a brief reply, then performs hidden reasoning before the final answer.">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                              <circle cx="12" cy="12" r="10"></circle>
+                              <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
+                              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+                            </svg>
+                          </span>
+                        </span>
+                        <label class="toggle-switch tiny" aria-hidden="true">
+                          <input type="checkbox" id="genai-extended-thinking-toggle-check" />
+                          <span class="toggle-slider"></span>
+                        </label>
+                      </div>
+                      <div id="genai-refine-thoughts-toggle-row" class="thinking-toggle-row">
+                        <span class="thinking-toggle-label">Refine thoughts</span>
+                        <label class="toggle-switch tiny" aria-hidden="true">
                           <input type="checkbox" id="genai-refine-thoughts-toggle-check" />
                           <span class="toggle-slider"></span>
                         </label>
                       </div>
-                      <div class="effort-option" data-value="auto" id="genai-auto-switch-option">
-                        Auto switch
-                      </div>
-                      <div id="genai-preserve-thinking-toggle-row" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; cursor: pointer;" class="hover-bg-light">
-                        <span style="font-size: var(--text-sm); font-weight: 500;">Preserve thinking</span>
-                        <label class="toggle-switch small" style="pointer-events: none; flex-shrink: 0;">
-                          <input type="checkbox" id="genai-preserve-thinking-toggle-check" />
-                          <span class="toggle-slider"></span>
-                        </label>
-                      </div>
+                      <div class="effort-option" data-value="auto" id="genai-auto-switch-option">Auto switch</div>
                     </div>
                   </div>
                 </div>
@@ -1887,19 +2099,6 @@
               <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
             </svg>
             <span>Expand to Full Screen</span>
-          </button>
-          <button id="btn-genai-expand-skill-creation" class="genai-glass-pill-btn genai-glass-pill-primary genai-expand-mode-btn hidden" type="button">
-            <div class="cloud-progressive-blur" aria-hidden="true">
-              <span class="c-layer c-layer--1"></span>
-              <span class="c-layer c-layer--2"></span>
-              <span class="c-layer c-layer--3"></span>
-              <span class="c-layer c-layer--4"></span>
-              <span class="c-layer c-layer--5"></span>
-            </div>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 15px; height: 15px;">
-              <polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/>
-            </svg>
-            <span>Open Skill Editor</span>
           </button>
         </div>
       </aside>
@@ -2097,36 +2296,6 @@
         </div>
       </div>
 
-      <!-- ─── GenAI Skill Creator Warning Modal ────────────── -->
-      <div id="genai-skill-creator-warning-modal" class="modal hidden">
-        <div class="modal-backdrop"></div>
-        <div class="modal-content genai-glass-modal genai-glass-modal-compact">
-          <div class="modal-body genai-glass-dialog-body">
-            <div class="genai-dialog-icon-badge is-accent">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
-              </svg>
-            </div>
-            <h2 class="genai-dialog-title">Open Skill Creator?</h2>
-            <p class="genai-dialog-desc">This will start a new GenAI session to help you create a skill. Your current GenAI conversation will be cleared.</p>
-          </div>
-          <div class="modal-footer genai-glass-dialog-footer">
-            <button id="btn-cancel-skill-creator-mode" class="genai-glass-pill-btn" type="button">
-              <div class="cloud-progressive-blur" aria-hidden="true">
-                <span class="c-layer c-layer--1"></span><span class="c-layer c-layer--2"></span><span class="c-layer c-layer--3"></span><span class="c-layer c-layer--4"></span><span class="c-layer c-layer--5"></span>
-              </div>
-              <span>Cancel</span>
-            </button>
-            <button id="btn-confirm-skill-creator-mode" class="genai-glass-pill-btn genai-glass-pill-primary" type="button">
-              <div class="cloud-progressive-blur" aria-hidden="true">
-                <span class="c-layer c-layer--1"></span><span class="c-layer c-layer--2"></span><span class="c-layer c-layer--3"></span><span class="c-layer c-layer--4"></span><span class="c-layer c-layer--5"></span>
-              </div>
-              <span>Proceed</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       <!-- ─── nhentai Skill Configuration Modal ────────────────── -->
       <div id="modal-nhentai-config" class="modal hidden">
         <div class="modal-backdrop"></div>
@@ -2297,37 +2466,37 @@
       </div>
 
       <!-- ─── CoWriter Settings Modal ────────────────────────────── -->
-      <div id="cowriter-settings-modal" class="modal hidden">
+      <div id="cowriter-settings-modal" class="modal hidden settings-spatial-modal">
         <div class="modal-backdrop"></div>
-        <div class="modal-content" style="max-width: 600px;">
+        <div class="modal-content settings-spatial-shell" style="max-width: 620px;">
           <div class="modal-header">
             <h2>CoWriter Settings</h2>
-            <button class="btn-close-modal btn-icon" id="btn-close-cowriter-settings">
+            <button class="btn-close-modal btn-icon settings-spatial-close" id="btn-close-cowriter-settings" aria-label="Close CoWriter Settings">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
               </svg>
             </button>
           </div>
-          <div class="modal-body" style="display: flex; flex-direction: column; gap: 16px;">
+          <div class="modal-body settings-spatial-card" style="display: flex; flex-direction: column; gap: 16px;">
             <div class="form-group">
               <label for="cowriter-prompt-auto" style="font-weight: 500; display: block; margin-bottom: 6px;">Auto Complete Prompt (Enter)</label>
-              <textarea id="cowriter-prompt-auto" rows="4" style="width: 100%; padding: 10px; background: var(--bg-tertiary); border: 1px solid var(--border-light); border-radius: var(--radius-sm); color: var(--text-primary); outline: none; resize: vertical; font-family: inherit; font-size: var(--text-sm);"></textarea>
-              <span class="help-text" style="font-size: var(--text-xs); color: var(--text-muted);">Triggered when clicking "Auto complete" or pressing Enter when the tooltip is active. AI decides length.</span>
+              <textarea id="cowriter-prompt-auto" rows="4" style="width: 100%; padding: 10px; border-radius: 10px; color: var(--text-primary); outline: none; resize: vertical; font-family: inherit; font-size: var(--text-sm);"></textarea>
+              <span class="help-text" style="font-size: var(--text-xs); color: var(--text-tertiary);">Triggered when clicking "Auto complete" or pressing Enter when the tooltip is active. AI decides length.</span>
             </div>
             <div class="form-group">
               <label for="cowriter-prompt-manual" style="font-weight: 500; display: block; margin-bottom: 6px;">Manual Complete Prompt (Tab)</label>
-              <textarea id="cowriter-prompt-manual" rows="4" style="width: 100%; padding: 10px; background: var(--bg-tertiary); border: 1px solid var(--border-light); border-radius: var(--radius-sm); color: var(--text-primary); outline: none; resize: vertical; font-family: inherit; font-size: var(--text-sm);"></textarea>
-              <span class="help-text" style="font-size: var(--text-xs); color: var(--text-muted);">Triggered in manual selection mode. Use <code>{wordCount}</code> to place the calculated word count.</span>
+              <textarea id="cowriter-prompt-manual" rows="4" style="width: 100%; padding: 10px; border-radius: 10px; color: var(--text-primary); outline: none; resize: vertical; font-family: inherit; font-size: var(--text-sm);"></textarea>
+              <span class="help-text" style="font-size: var(--text-xs); color: var(--text-tertiary);">Triggered in manual selection mode. Use <code>{wordCount}</code> to place the calculated word count.</span>
             </div>
             <div class="form-group">
               <label for="cowriter-prompt-instruction" style="font-weight: 500; display: block; margin-bottom: 6px;">Instruction Completion Prompt (Bottom Input)</label>
-              <textarea id="cowriter-prompt-instruction" rows="4" style="width: 100%; padding: 10px; background: var(--bg-tertiary); border: 1px solid var(--border-light); border-radius: var(--radius-sm); color: var(--text-primary); outline: none; resize: vertical; font-family: inherit; font-size: var(--text-sm);"></textarea>
-              <span class="help-text" style="font-size: var(--text-xs); color: var(--text-muted);">Triggered when using the bottom instruction input. Use <code>{instruction}</code> and <code>{lengthConstraint}</code>.</span>
+              <textarea id="cowriter-prompt-instruction" rows="4" style="width: 100%; padding: 10px; border-radius: 10px; color: var(--text-primary); outline: none; resize: vertical; font-family: inherit; font-size: var(--text-sm);"></textarea>
+              <span class="help-text" style="font-size: var(--text-xs); color: var(--text-tertiary);">Triggered when using the bottom instruction input. Use <code>{instruction}</code> and <code>{lengthConstraint}</code>.</span>
             </div>
           </div>
-          <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px;">
-            <button id="btn-cancel-cowriter-settings" class="btn-secondary">Cancel</button>
-            <button id="btn-save-cowriter-settings" class="btn-primary">Save Settings</button>
+          <div class="modal-footer settings-spatial-footer">
+            <button id="btn-cancel-cowriter-settings" class="btn-secondary settings-spatial-pill-secondary">Cancel</button>
+            <button id="btn-save-cowriter-settings" class="btn-primary settings-spatial-pill-primary">Save Settings</button>
           </div>
         </div>
       </div>
@@ -2755,16 +2924,10 @@
       <!-- ─── Settings Menu Modal ────────────────────────── -->
       <div id="settings-panel" class="modal hidden">
         <div class="modal-backdrop"></div>
-        <div class="modal-content settings-menu-modal" style="max-width: 680px;">
+        <div class="modal-content settings-menu-modal" style="max-width: 620px;">
           <div class="modal-header">
-            <h2 style="display: flex; align-items: center; gap: 12px;">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width: 24px; height: 24px; color: var(--text-accent);">
-                <circle cx="12" cy="12" r="3"/>
-                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-              </svg>
-              Settings
-            </h2>
-            <button id="btn-close-settings" class="btn-icon">
+            <h2>Settings</h2>
+            <button id="btn-close-settings" class="btn-icon" aria-label="Close Settings">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
               </svg>
@@ -2772,87 +2935,15 @@
           </div>
           <div class="modal-body">
             <div class="settings-cards-grid">
-              <div class="settings-card" id="card-connection">
-                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg></div>
-                <div class="card-info">
-                  <div class="card-title">Connection</div>
-                  <div class="card-desc">API URL and connectivity</div>
-                </div>
-              </div>
-              <div class="settings-card" id="card-features">
-                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg></div>
-                <div class="card-info">
-                  <div class="card-title">Features</div>
-                  <div class="card-desc">AI Comments, Thinking, Memory</div>
-                </div>
-              </div>
-              <div class="settings-card" id="card-language">
-                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></div>
-                <div class="card-info">
-                  <div class="card-title">Language</div>
-                  <div class="card-desc">Translation and output</div>
-                </div>
-              </div>
-              <div class="settings-card" id="card-interface">
-                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
-                <div class="card-info">
-                  <div class="card-title">Interface</div>
-                  <div class="card-desc">Fonts and styling</div>
-                </div>
-              </div>
-              <div class="settings-card" id="card-advanced">
-                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></div>
-                <div class="card-info">
-                  <div class="card-title">Advanced</div>
-                  <div class="card-desc">Model parameters</div>
-                </div>
-              </div>
-              <div class="settings-card" id="card-genai">
-                <div class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="transform: scale(1.15); filter: drop-shadow(0 0 2px rgba(255,255,255,0.2));"><path d="M11.5 12.5 C 14 10, 17.5 5.5, 23 1 C 18.5 6.5, 14 11, 13 14" /><path d="M10 11 C 12.5 8.5, 16 4, 23 1" /><path d="M9 4 Q9 15 20 15 Q9 15 9 23 Q9 15 1 15 Q9 15 9 4 Z" /></svg></div>
-                <div class="card-info">
-                  <div class="card-title">GenAI</div>
-                  <div class="card-desc">Assistant behavior</div>
-                </div>
-              </div>
-              <div class="settings-card" id="card-game">
-                <div class="card-icon">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/>
-                    <line x1="4.93" y1="4.93" x2="9.17" y2="9.17"/><line x1="14.83" y1="14.83" x2="19.07" y2="19.07"/><line x1="14.83" y1="9.17" x2="19.07" y2="4.93"/><line x1="14.83" y1="9.17" x2="18.36" y2="5.64"/><line x1="4.93" y1="19.07" x2="9.17" y2="14.83"/>
-                  </svg>
-                </div>
-                <div class="card-info">
-                  <div class="card-title">Game Mode</div>
-                  <div class="card-desc">Game Master prompt and settings</div>
-                </div>
-              </div>
-              <div class="settings-card" id="card-imagegen">
-                <div class="card-icon">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="3" y="3" width="18" height="18" rx="2"/>
-                    <circle cx="8.5" cy="8.5" r="1.5"/>
-                    <polyline points="21 15 16 10 5 21"/>
-                  </svg>
-                </div>
-                <div class="card-info">
-                  <div class="card-title">Image Gen</div>
-                  <div class="card-desc">ComfyUI · Anima model</div>
-                </div>
-              </div>
-              <div class="settings-card" id="card-storage">
-                <div class="card-icon">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="2" y="4" width="20" height="16" rx="2" ry="2"/>
-                    <line x1="6" y1="8" x2="6.01" y2="8"/>
-                    <line x1="6" y1="12" x2="6.01" y2="12"/>
-                    <line x1="6" y1="16" x2="6.01" y2="16"/>
-                  </svg>
-                </div>
-                <div class="card-info">
-                  <div class="card-title">Storage</div>
-                  <div class="card-desc">Data size and cleanup</div>
-                </div>
-              </div>
+              <button type="button" class="settings-card" id="card-connection">Connection</button>
+              <button type="button" class="settings-card" id="card-features">Features</button>
+              <button type="button" class="settings-card" id="card-language">Language</button>
+              <button type="button" class="settings-card" id="card-interface">Interface</button>
+              <button type="button" class="settings-card" id="card-advanced">Advanced</button>
+              <button type="button" class="settings-card" id="card-genai">GenAI</button>
+              <button type="button" class="settings-card" id="card-game">Game Mode</button>
+              <button type="button" class="settings-card" id="card-imagegen">Image Gen</button>
+              <button type="button" class="settings-card" id="card-storage">Storage</button>
             </div>
           </div>
         </div>
@@ -3130,6 +3221,14 @@
                     <polyline points="20 6 9 17 4 12"></polyline>
                   </svg>
                 </button>
+                <button type="button" class="choose-model-option" data-model="glimmer15">
+                  <div class="choose-model-option-left">
+                    <span class="choose-model-title">Muse Glimmer 1.5</span>
+                  </div>
+                  <svg class="choose-model-check hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="20 6 9 17 4 12"></polyline>
+                  </svg>
+                </button>
               </div>
             </div>
 
@@ -3221,6 +3320,21 @@
                 </label>
               </div>
               <button id="btn-set-glm-recommended" class="btn-secondary btn-full" type="button" style="margin-top: 4px;">Set reccomended settings</button>
+            </div>
+
+            <!-- Model-specific options: Muse Glimmer 1.5 -->
+            <div id="model-options-glimmer15" class="model-specific-options" style="display: none; flex-direction: column; gap: var(--space-2); margin-bottom: 12px;">
+              <div class="form-group-row" style="margin-bottom: 0;">
+                <label>Choose reasoning effort for helper tools:</label>
+              </div>
+              <div class="form-group-row glm-effort-selector-row" style="justify-content: center; margin-bottom: 4px;">
+                <div class="glm-effort-pills" id="glimmer15-effort-pills">
+                  <button type="button" class="glm-effort-pill" data-level="low">Low</button>
+                  <button type="button" class="glm-effort-pill" data-level="medium">Medium</button>
+                  <button type="button" class="glm-effort-pill" data-level="high">High</button>
+                  <button type="button" class="glm-effort-pill active" data-level="xhigh">xHigh</button>
+                </div>
+              </div>
             </div>
 
             <!-- Collapsible Advanced Section -->
@@ -4304,21 +4418,34 @@
           </div>
           <div class="modal-body" style="display: flex; flex-direction: column; gap: 16px; max-height: 60vh; overflow-y: auto;">
             <!-- Import Section -->
-            <div class="genai-skills-import-section" style="background: var(--bg-tertiary); border: 1px solid var(--border-light); padding: 16px; border-radius: var(--radius-lg); display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+            <div class="genai-skills-import-section" style="background: var(--bg-tertiary); border: 1px solid var(--border-light); padding: 16px; border-radius: var(--radius-lg); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
               <div style="display: flex; flex-direction: column; gap: 4px;">
-                <h3 style="font-size: var(--text-sm); font-weight: 600; color: var(--text-primary); margin: 0;">Import Skills</h3>
-                <span style="font-size: var(--text-xs); color: var(--text-tertiary);">Upload custom .txt or .json files containing background information.</span>
+                <h3 style="font-size: var(--text-sm); font-weight: 600; color: var(--text-primary); margin: 0;">Skills & Knowledge Folders</h3>
+                <span style="font-size: var(--text-xs); color: var(--text-tertiary);">Create single-file skills (.txt, .md, .json) or RAG Knowledge Folders with nested reference files.</span>
               </div>
-              <div style="display: flex; gap: 8px; align-items: center;">
-                <button id="btn-open-skills-folder" class="btn-secondary" type="button" style="padding: 8px 16px; font-weight: 600; border-radius: var(--radius-md); display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width: 16px; height: 16px;">
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <button id="btn-new-folder-skill" class="btn-secondary" type="button" style="padding: 8px 14px; font-weight: 600; border-radius: var(--radius-md); display: flex; align-items: center; gap: 6px; cursor: pointer;" title="Create a Folder Skill (Knowledge Pack) with SKILL.md and reference files">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 15px; height: 15px;">
+                    <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                    <line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/>
+                  </svg>
+                  New Folder
+                </button>
+                <button id="btn-new-genai-skill" class="btn-secondary" type="button" style="padding: 8px 14px; font-weight: 600; border-radius: var(--radius-md); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 15px; height: 15px;">
+                    <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+                  </svg>
+                  New Skill
+                </button>
+                <button id="btn-open-skills-folder" class="btn-secondary" type="button" style="padding: 8px 14px; font-weight: 600; border-radius: var(--radius-md); display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 15px; height: 15px;">
                     <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
                   </svg>
                   Open Folder
                 </button>
-                <input type="file" id="input-import-genai-skill" accept=".txt,.json" class="hidden" />
-                <button id="btn-import-genai-skill" class="btn-primary" type="button" style="padding: 8px 16px; font-weight: 600; border-radius: var(--radius-md); display: flex; align-items: center; gap: 8px; background: var(--accent-primary); color: #212121; border: none; cursor: pointer;">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="width: 16px; height: 16px;">
+                <input type="file" id="input-import-genai-skill" accept=".txt,.md,.json" class="hidden" />
+                <button id="btn-import-genai-skill" class="btn-primary" type="button" style="padding: 8px 14px; font-weight: 600; border-radius: var(--radius-md); display: flex; align-items: center; gap: 6px; background: var(--accent-primary); color: #212121; border: none; cursor: pointer;">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 15px; height: 15px;">
                     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
                   </svg>
                   Import File
@@ -4338,39 +4465,39 @@
       </div>
 
       <!-- Text Game Mode Settings -->
-      <div id="modal-settings-game" class="modal hidden">
+      <div id="modal-settings-game" class="modal hidden settings-spatial-modal">
         <div class="modal-backdrop"></div>
-        <div class="modal-content" style="max-width: 800px; width: 90vw;">
+        <div class="modal-content settings-spatial-shell settings-game-spatial" style="max-width: 860px; width: 92vw;">
           <div class="modal-header">
             <h2>Text Game Mode Settings</h2>
-            <button class="btn-icon btn-close-submodal"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+            <button class="btn-icon btn-close-submodal settings-spatial-close" aria-label="Close Text Game Mode Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
           </div>
-          <div class="modal-body" style="display: flex; gap: var(--space-6); overflow: hidden; min-height: 400px; max-height: 70vh;">
+          <div class="modal-body settings-game-spatial-body">
             
-            <!-- Left Side: Preset List -->
-            <div class="presets-container" style="width: 250px; flex-shrink: 0; display: flex; flex-direction: column; gap: var(--space-4);">
+            <!-- Left Side: Detached Preset List Card -->
+            <div class="presets-container settings-spatial-card settings-game-presets-card">
               <div class="presets-list-header" style="display: flex; align-items: center; justify-content: space-between;">
                 <h3 style="font-size: var(--text-sm); color: var(--text-tertiary); text-transform: uppercase; letter-spacing: 0.05em; margin: 0;">GM Presets</h3>
-                <button id="btn-add-game-preset" class="btn-secondary small" style="margin: 0; padding: 4px 8px; font-size: 11px;">+ New</button>
+                <button id="btn-add-game-preset" class="btn-secondary small" style="margin: 0; padding: 4px 10px; font-size: 11px;">+ New</button>
               </div>
               <div id="game-presets-list" class="presets-list" style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: var(--space-2);">
                 <!-- GM prompt presets will be dynamically injected here -->
               </div>
             </div>
 
-            <!-- Right Side: Editor & Settings -->
-            <div style="flex: 1; display: flex; flex-direction: column; gap: 16px; overflow-y: auto; padding-right: 8px;">
+            <!-- Right Side: Detached Editor & Settings Card -->
+            <div class="settings-spatial-card settings-game-editor-card">
               <div class="form-group" style="display: flex; flex-direction: column; gap: 6px;">
                 <label for="setting-game-preset-name">Preset Name</label>
-                <input type="text" id="setting-game-preset-name" placeholder="Preset Name" style="padding: 10px; background: var(--bg-primary); border: 1px solid var(--border-light); border-radius: var(--radius-md); color: var(--text-primary); font-family: var(--font-sans); font-size: var(--text-sm); outline: none;" />
+                <input type="text" id="setting-game-preset-name" placeholder="Preset Name" />
               </div>
               
               <div class="form-group" style="display: flex; flex-direction: column; gap: 6px; flex: 1; min-height: 180px;">
                 <label for="setting-game-system-prompt">Game Master System Prompt</label>
-                <textarea id="setting-game-system-prompt" style="width: 100%; height: 100%; min-height: 140px; padding: 12px; background: var(--bg-primary); border: 1px solid var(--border-light); border-radius: var(--radius-md); color: var(--text-primary); font-family: var(--font-sans); font-size: var(--text-sm); resize: vertical; outline: none;"></textarea>
+                <textarea id="setting-game-system-prompt" style="width: 100%; height: 100%; min-height: 150px; resize: vertical;"></textarea>
               </div>
               
-              <div class="form-group" style="display: flex; flex-direction: column; gap: 6px;">
+              <div class="form-group" style="display: flex; flex-direction: column; gap: 6px; margin-bottom: 0;">
                 <label>Scene Response Length</label>
                 <div class="vibe-dropdown" id="dropdown-game-response-length">
                   <div class="vibe-dropdown-trigger" data-value="default">Default (2 paragraphs)</div>
@@ -4389,8 +4516,8 @@
             </div>
 
           </div>
-          <div class="modal-footer">
-            <button class="btn-primary btn-full btn-save-settings">Save Changes</button>
+          <div class="modal-footer settings-spatial-footer">
+            <button class="btn-primary btn-save-settings settings-spatial-pill-primary">Save Changes</button>
           </div>
         </div>
       </div>
@@ -5225,27 +5352,27 @@
       </div>
 
       <!-- ─── Game Settings Modal ────────────────────── -->
-      <div id="game-settings-modal" class="modal hidden">
+      <div id="game-settings-modal" class="modal hidden settings-spatial-modal">
         <div class="modal-backdrop"></div>
-        <div class="modal-content" style="max-width: 560px; width: 90%;">
+        <div class="modal-content settings-spatial-shell" style="max-width: 580px; width: 90%;">
           <div class="modal-header">
-            <h2 style="margin: 0; font-size: 1.25rem; font-weight: 700; color: #f8fafc;">Game Settings</h2>
-            <button id="btn-close-game-settings-modal" class="btn-icon" style="color: var(--text-secondary); background: transparent; border: none; cursor: pointer;">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 20px; height: 20px;">
+            <h2>Game Settings</h2>
+            <button id="btn-close-game-settings-modal" class="btn-icon settings-spatial-close" aria-label="Close Game Settings">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width: 18px; height: 18px;">
                 <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
               </svg>
             </button>
           </div>
           
-          <div class="modal-body" style="display: flex; flex-direction: column; gap: 20px; padding: var(--space-6);">
-            <div class="form-group">
-              <label for="game-settings-title" style="font-size: var(--text-sm); font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; display: block;">Game Title</label>
-              <input type="text" id="game-settings-title" placeholder="My Epic Adventure" style="width: 100%; padding: 10px; background: var(--bg-tertiary); border: 1px solid var(--border-light); border-radius: var(--radius-sm); color: var(--text-primary); font-family: var(--font-sans); font-size: var(--text-sm); outline: none;" />
+          <div class="modal-body settings-spatial-card" style="display: flex; flex-direction: column; gap: 18px;">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="game-settings-title" style="font-size: var(--text-sm); font-weight: 500; color: var(--text-secondary); margin-bottom: 6px; display: block;">Game Title</label>
+              <input type="text" id="game-settings-title" placeholder="My Epic Adventure" />
             </div>
             
-            <div class="form-group">
-              <label for="game-settings-reasoning-effort" style="font-size: var(--text-sm); font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; display: block;">Reasoning Effort</label>
-              <select id="game-settings-reasoning-effort" style="width: 100%; padding: 10px; background: var(--bg-tertiary); border: 1px solid var(--border-light); border-radius: var(--radius-sm); color: var(--text-primary); font-family: var(--font-sans); font-size: var(--text-sm); outline: none;">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="game-settings-reasoning-effort" style="font-size: var(--text-sm); font-weight: 500; color: var(--text-secondary); margin-bottom: 6px; display: block;">Reasoning Effort</label>
+              <select id="game-settings-reasoning-effort" style="width: 100%;">
                 <option value="none">None</option>
                 <option value="minimal">Minimal</option>
                 <option value="low">Low</option>
@@ -5254,16 +5381,16 @@
               </select>
             </div>
             
-            <div class="form-group">
-              <label for="game-settings-story-prompt" style="font-size: var(--text-sm); font-weight: 600; color: var(--text-secondary); margin-bottom: 8px; display: block;">Story Premise</label>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label for="game-settings-story-prompt" style="font-size: var(--text-sm); font-weight: 500; color: var(--text-secondary); margin-bottom: 6px; display: block;">Story Premise</label>
               <p style="font-size: 0.8rem; color: var(--text-tertiary); margin: 0 0 8px 0; line-height: 1.4;">Describe the game world, genre, rules, and story context. This is added to the AI Game Master's system prompt for every scene.</p>
-              <textarea id="game-settings-story-prompt" rows="6" placeholder="A dark fantasy world where magic is forbidden. The player is a fugitive mage trying to survive..." style="width: 100%; padding: 12px; background: var(--bg-tertiary); border: 1px solid var(--border-light); border-radius: var(--radius-sm); color: var(--text-primary); font-family: var(--font-sans); font-size: var(--text-sm); resize: vertical; outline: none; min-height: 120px;"></textarea>
+              <textarea id="game-settings-story-prompt" rows="6" placeholder="A dark fantasy world where magic is forbidden. The player is a fugitive mage trying to survive..." style="width: 100%; resize: vertical; min-height: 120px;"></textarea>
             </div>
           </div>
           
-          <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; padding: var(--space-4) var(--space-6);">
-            <button id="btn-cancel-game-settings" class="btn-secondary">Cancel</button>
-            <button id="btn-save-game-settings" class="btn-primary">Save Settings</button>
+          <div class="modal-footer settings-spatial-footer">
+            <button id="btn-cancel-game-settings" class="btn-secondary settings-spatial-pill-secondary">Cancel</button>
+            <button id="btn-save-game-settings" class="btn-primary settings-spatial-pill-primary">Save Settings</button>
           </div>
         </div>
       </div>

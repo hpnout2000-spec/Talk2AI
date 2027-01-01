@@ -135,7 +135,7 @@ function measureFirstTextOrigin(bubbleEl, textSelector) {
 }
 
 /**
- * Step 1 (BEFORE clearing textarea & collapsing dock):
+ * Step 1 (BEFORE clearing textarea, collapsing dock, or appending new messages):
  * Capture exact text origin, visible slot bounds, scroll state, and surface fill.
  */
 export function captureMessageLaunch(inputEl, {
@@ -161,13 +161,16 @@ export function captureMessageLaunch(inputEl, {
   const fromX = inputRect.left + bdrL + padL;
   const fromY = inputRect.top + bdrT + padT - scrollTop;
 
-  // Determine whether the messages viewport was scrolled up before sending
+  // Determine whether the messages viewport was scrolled up before sending,
+  // and snapshot its exact starting scrollTop so the feed can rise smoothly in lockstep with the flight.
   let wasScrolledUp = false;
   let scrollDistanceFromEnd = 0;
+  let prevScrollTop = 0;
   if (scrollContainer) {
+    prevScrollTop = scrollContainer.scrollTop;
     scrollDistanceFromEnd = Math.max(
       0,
-      scrollContainer.scrollHeight - scrollContainer.scrollTop - scrollContainer.clientHeight
+      scrollContainer.scrollHeight - prevScrollTop - scrollContainer.clientHeight
     );
     wasScrolledUp = scrollDistanceFromEnd > 48;
   }
@@ -200,6 +203,7 @@ export function captureMessageLaunch(inputEl, {
     },
     wasScrolledUp,
     scrollDistanceFromEnd,
+    prevScrollTop,
     slotFill,
     capturedAt: performance.now(),
   };
@@ -299,78 +303,40 @@ function startPlaceholderGuard(inputEl, launchedAt) {
 }
 
 /**
- * Smooth spring scroll glide to the bottom of `scrollContainer` when sending
- * while scrolled up, yielding immediately if the user touches the wheel/touchpad.
- */
-function startScrollGlideToBottom(scrollContainer, durationSec = 0.28) {
-  if (!scrollContainer) return () => {};
-  const startTop = scrollContainer.scrollTop;
-  const maxTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-  if (maxTop - startTop <= 1) return () => {};
-
-  const omega = (2 * Math.PI) / durationSec;
-  const startTime = performance.now();
-  let lastWrittenTop = startTop;
-  let cancelled = false;
-  let rafId = null;
-
-  const cancel = () => {
-    if (cancelled) return;
-    cancelled = true;
-    if (rafId) cancelAnimationFrame(rafId);
-    scrollContainer.removeEventListener('wheel', onUserInteract);
-    scrollContainer.removeEventListener('touchstart', onUserInteract);
-  };
-
-  const onUserInteract = () => cancel();
-  scrollContainer.addEventListener('wheel', onUserInteract, { passive: true });
-  scrollContainer.addEventListener('touchstart', onUserInteract, { passive: true });
-
-  const tick = (now) => {
-    if (cancelled || !scrollContainer.isConnected) return;
-    // If the user or an external scrollToBottom already jumped the viewport, yield without pulling it back
-    if (Math.abs(scrollContainer.scrollTop - lastWrittenTop) > 4) {
-      cancel();
-      return;
-    }
-    const elapsed = (now - startTime) / 1000;
-    const p = springProgress(elapsed, omega);
-    const liveMax = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
-    const nextTop = startTop + (liveMax - startTop) * p;
-    scrollContainer.scrollTop = nextTop;
-    lastWrittenTop = scrollContainer.scrollTop;
-
-    if (elapsed < 0.55 && Math.abs(liveMax - nextTop) > 0.5) {
-      rafId = requestAnimationFrame(tick);
-    } else {
-      scrollContainer.scrollTop = liveMax;
-      cancel();
-    }
-  };
-
-  rafId = requestAnimationFrame(tick);
-  return cancel;
-}
-
-/**
- * Step 2 (AFTER mounting the user message element & scrolling to bottom):
+ * Step 2 (AFTER mounting the user message + optional gated AI placeholder without snapping scroll):
  * Launch the visual bubble smoothly from the captured input text coordinates
- * to the live destination bubble on the SLIDE spring.
+ * to its final resting destination while gliding the feed smoothly up on the exact same SLIDE spring.
  */
 export function launchMessageFromInput(snapshot, msgEl, {
   bubbleSelector,
   textSelector = null,
   scrollContainer = null,
   useRisingArc = false,
+  gatedEl = null,
 } = {}) {
-  if (!snapshot || !msgEl || prefersReducedMotion()) return null;
+  if (!snapshot || !msgEl || prefersReducedMotion()) {
+    if (gatedEl) {
+      gatedEl.classList.remove('is-launch-gated');
+    }
+    return null;
+  }
 
   const bubbleEl = bubbleSelector ? msgEl.querySelector(bubbleSelector) : msgEl;
-  if (!bubbleEl) return null;
+  if (!bubbleEl) {
+    if (gatedEl) {
+      gatedEl.classList.remove('is-launch-gated');
+    }
+    return null;
+  }
 
   const container = scrollContainer || snapshot.scrollContainer;
   const bubbleRect = bubbleEl.getBoundingClientRect();
-  if (!bubbleRect || bubbleRect.width <= 0 || bubbleRect.height <= 0) return null;
+  if (!bubbleRect || bubbleRect.width <= 0 || bubbleRect.height <= 0) {
+    if (gatedEl) {
+      gatedEl.classList.remove('is-launch-gated');
+    }
+    return null;
+  }
 
   // Find exact first-glyph offset inside the destination bubble
   const firstText = measureFirstTextOrigin(bubbleEl, textSelector);
@@ -393,15 +359,35 @@ export function launchMessageFromInput(snapshot, msgEl, {
     hiddenTop = Math.max(0, slotTop - startTop);
   }
 
-  // Decide whether to bend the flight with Rune's Rise arc (when scrolled up)
+  // Lockstep scroll glide: start from the pre-append scrollTop and rise smoothly on the
+  // exact same SLIDE spring so the feed opens space for both the user bubble and the gated AI row
+  // while the user text is still airborne (zero post-landing jump/teleportation).
+  const initialScrollTop = container ? snapshot.prevScrollTop : 0;
+  const initialMaxScroll = container
+    ? Math.max(0, container.scrollHeight - container.clientHeight)
+    : 0;
+  let scrollGlideActive = !!(container && initialMaxScroll - initialScrollTop > 1);
+  let lastWrittenScrollTop = initialScrollTop;
+
+  const stopScrollGlide = () => {
+    if (!scrollGlideActive) return;
+    scrollGlideActive = false;
+    if (container) {
+      container.removeEventListener('wheel', stopScrollGlide);
+      container.removeEventListener('touchstart', stopScrollGlide);
+    }
+  };
+  if (scrollGlideActive && container) {
+    container.scrollTop = initialScrollTop;
+    lastWrittenScrollTop = container.scrollTop;
+    container.addEventListener('wheel', stopScrollGlide, { passive: true });
+    container.addEventListener('touchstart', stopScrollGlide, { passive: true });
+  }
+
+  // Decide whether to bend the flight with Rune's Rise arc (when user was scrolled up)
   const isRising = useRisingArc && snapshot.wasScrolledUp && snapshot.scrollDistanceFromEnd > 64;
   const riseClearance = isRising ? Math.min(96, Math.max(52, snapshot.scrollDistanceFromEnd * 0.25)) : 0;
   const riseDelay = isRising ? Math.min(4.0, 1.35 + Math.pow(Math.max(0, snapshot.scrollDistanceFromEnd / 120), 0.55)) : 1.0;
-
-  let cancelScrollGlide = null;
-  if (isRising && container) {
-    cancelScrollGlide = startScrollGlideToBottom(container, 0.26);
-  }
 
   // Capture destination styling for smooth fill/border/shadow materialization
   const destCs = getComputedStyle(bubbleEl);
@@ -452,10 +438,14 @@ export function launchMessageFromInput(snapshot, msgEl, {
   carrier.style.pointerEvents = 'none';
   carrier.style.willChange = 'transform, clip-path';
 
-  // Hide real bubble (single-paint ownership!) & hold chrome (avatar/footer) until landing gate releases
+  // Hide real bubble (single-paint ownership!), hold chrome (avatar/footer) & hold gated AI row until landing
   msgEl.classList.remove('message-enter', 'genai-msg-enter');
   msgEl.classList.add('is-launch-airborne');
   bubbleEl.style.visibility = 'hidden';
+  if (gatedEl) {
+    gatedEl.classList.remove('message-enter', 'genai-msg-enter', 'is-launch-revealed');
+    gatedEl.classList.add('is-launch-gated');
+  }
 
   scope.appendChild(carrier);
   const layer = getFlightLayer();
@@ -472,22 +462,35 @@ export function launchMessageFromInput(snapshot, msgEl, {
     resolveSettled = resolve;
   });
 
+  const releaseChromeGate = () => {
+    if (gateReleased) return;
+    gateReleased = true;
+    msgEl.classList.remove('is-launch-airborne');
+    msgEl.classList.add('is-launch-landed');
+    setTimeout(() => msgEl.classList.remove('is-launch-landed'), 220);
+
+    if (gatedEl && gatedEl.isConnected) {
+      gatedEl.classList.remove('is-launch-gated');
+      gatedEl.classList.add('is-launch-revealed');
+      setTimeout(() => gatedEl.classList.remove('is-launch-revealed'), 280);
+    }
+  };
+
   const finish = () => {
     if (finished) return;
     finished = true;
     if (rafId) cancelAnimationFrame(rafId);
-    if (cancelScrollGlide) cancelScrollGlide();
+    if (scrollGlideActive && container && container.isConnected) {
+      const liveMax = Math.max(0, container.scrollHeight - container.clientHeight);
+      container.scrollTop = liveMax;
+    }
+    stopScrollGlide();
     activeFlights.delete(flightHandle);
 
     bubbleEl.style.visibility = '';
     scope.remove();
 
-    msgEl.classList.remove('is-launch-airborne');
-    if (!gateReleased) {
-      gateReleased = true;
-      msgEl.classList.add('is-launch-landed');
-      setTimeout(() => msgEl.classList.remove('is-launch-landed'), 220);
-    }
+    releaseChromeGate();
     if (guard) {
       guard.release();
     }
@@ -505,10 +508,26 @@ export function launchMessageFromInput(snapshot, msgEl, {
     const elapsedSec = elapsedMs / 1000;
     const p = springProgress(elapsedSec, SLIDE_OMEGA);
 
-    // Measure live destination EVERY frame — automatically rides scroll, dock collapse & streaming!
+    // Drive lockstep scroll glide BEFORE measuring bubbleEl so feed rises smoothly in sync with the flight
+    let remainingScroll = 0;
+    if (scrollGlideActive && container && container.isConnected) {
+      if (Math.abs(container.scrollTop - lastWrittenScrollTop) > 4) {
+        // User or external scroll took over — yield immediately without pulling back
+        stopScrollGlide();
+      } else {
+        const liveMax = Math.max(0, container.scrollHeight - container.clientHeight);
+        const nextTop = initialScrollTop + (liveMax - initialScrollTop) * p;
+        container.scrollTop = nextTop;
+        lastWrittenScrollTop = container.scrollTop;
+        remainingScroll = Math.max(0, liveMax - container.scrollTop);
+      }
+    }
+
+    // Measure live destination EVERY frame; subtract remainingScroll to aim directly at the
+    // final resting screen Y (pure single-spring trajectory with zero chasing lag!).
     const liveDest = bubbleEl.getBoundingClientRect();
     const targetLeft = liveDest.left;
-    const targetTop = liveDest.top;
+    const targetTop = liveDest.top - remainingScroll;
     const liveW = liveDest.width || bubbleRect.width;
     const liveH = liveDest.height || bubbleRect.height;
 
@@ -519,7 +538,7 @@ export function launchMessageFromInput(snapshot, msgEl, {
     let x = startLeft + (targetLeft - startLeft) * p;
     let y = startTop + (targetTop - startTop) * p;
 
-    // Optional Rune Rise bend when launching across a scrolling timeline
+    // Optional Rune Rise bend when launching across a scrolled-up timeline
     if (isRising) {
       const cross = Math.pow(p, riseDelay);
       const tRel = Math.max(0, Math.min(1, (cross - 0.82) / 0.18));
@@ -550,7 +569,6 @@ export function launchMessageFromInput(snapshot, msgEl, {
     let clipTop = hiddenTop * (1 - p);
     if (container && container.isConnected) {
       const cRect = container.getBoundingClientRect();
-      // Keep below floating header band (header sits inside top of container)
       const safeTop = cRect.top + 4;
       if (y < safeTop) {
         clipTop = Math.max(clipTop, safeTop - y);
@@ -579,16 +597,13 @@ export function launchMessageFromInput(snapshot, msgEl, {
       guard.step(now, flyingRect);
     }
 
-    // Release chrome gate (avatar + footer) when visually within 1.8px of target (Rune `release_settled_gates`)
+    // Release chrome & gated AI row once both flight and feed glide are within 1.8px of rest
     const dx = Math.abs(targetLeft - x);
-    const dy = Math.abs(targetTop - y);
-    const dist = Math.max(dx, dy);
+    const dy = Math.abs(liveDest.top - y);
+    const dist = Math.max(dx, dy, remainingScroll);
 
     if (!gateReleased && dist <= GATE_RELEASE_PX && elapsedMs >= 140) {
-      gateReleased = true;
-      msgEl.classList.remove('is-launch-airborne');
-      msgEl.classList.add('is-launch-landed');
-      setTimeout(() => msgEl.classList.remove('is-launch-landed'), 220);
+      releaseChromeGate();
     }
 
     if ((dist <= SETTLE_EPS_PX && elapsedMs >= 260) || elapsedMs >= MAX_FLIGHT_MS) {

@@ -590,6 +590,18 @@ export async function updateSessionSummaryIfNeeded(session, force = false) {
         chunks.push(currentChunk);
       }
 
+      const activeGenAIPresetId = settings.active_genai_generation_preset_id || 'default';
+      const activeGenAIPreset = (settings.generation_presets || []).find(p => p.id === activeGenAIPresetId);
+      const genaiEffort = settings.genai_reasoning_effort ?? settings.reasoning_effort ?? 'none';
+      const isThinkingPreset = (genaiEffort && genaiEffort !== 'none') ||
+        Boolean(activeGenAIPreset?.force_reasoning) ||
+        activeGenAIPreset?.preset_mode === 'thinking';
+      const activeGenAISource = (isThinkingPreset && activeGenAIPreset && !activeGenAIPreset.is_sync && activeGenAIPreset.thinking_settings)
+        ? { ...activeGenAIPreset, ...activeGenAIPreset.thinking_settings }
+        : (activeGenAIPreset || {});
+      const presetMaxTokens = Number(activeGenAISource.max_tokens ?? settings.genai_max_tokens ?? 0) || 0;
+      const summaryMaxTokens = Math.max(8192, presetMaxTokens);
+
       const summaries = [];
 
       // Step 2: Summarize each chunk sequentially
@@ -620,11 +632,8 @@ export async function updateSessionSummaryIfNeeded(session, force = false) {
 
         const summary = await api.chatCompletion(payload, { 
           isGenAI: true,
-          completion_mode: 'chat_completion',
           priority: force ? 'normal' : 'background',
-          temperature: 0.3,
-          max_tokens: 500,
-          reasoning_effort: 'none',
+          max_tokens: summaryMaxTokens,
           stripThinking: true
         });
         
@@ -652,11 +661,8 @@ export async function updateSessionSummaryIfNeeded(session, force = false) {
         
         const combined = await api.chatCompletion(payload, {
           isGenAI: true,
-          completion_mode: 'chat_completion',
           priority: force ? 'normal' : 'background',
-          temperature: 0.3,
-          max_tokens: 600,
-          reasoning_effort: 'none',
+          max_tokens: summaryMaxTokens,
           stripThinking: true
         });
         

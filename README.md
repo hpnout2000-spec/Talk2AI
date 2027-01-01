@@ -85,7 +85,9 @@ To run a fast, private, and unlimited search engine on your local machine:
 
 ## System Requirements
 - **Supported Models:**
-  - **Recommended Standard:** **GLM 5.3 (Flash)** — Recommended standard for the application; effortlessly handles all tasks and excels creatively.
+  - **Recommended:**
+    - **GLM 5.3 (Flash)** — Recommended standard for the application; effortlessly handles all tasks and excels creatively.
+    - **Muse Glimmer 1.5 Unbound** — Recommended model for the application.
   - **Minimum Threshold:** **Gemma 4** (e.g., Gemma 4 31B, Gemma 4 26B) — Minimum baseline threshold for the application.
   - **Deprecated & Not Recommended:** **Qwen** (e.g., Qwen 3.5 35B MoE) and **GLM 4.7 Flash** — Outdated and legacy; no longer recommended.
   - **Pure Roleplay (Text Completion):** If you don't use the smart GenAI assistant and only need pure RP, you can use **any model** and fine-tune every parameter individually for text completion (instruct/context templates, samplers, etc.).

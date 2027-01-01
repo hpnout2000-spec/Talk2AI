@@ -37,6 +37,7 @@ import { localSyncService } from './services/local-sync-service.js';
 import { genaiMemoryStore } from './services/genai-memory-store.js';
 import { lorebookStore } from './services/lorebook-store.js';
 import { startRelativeTimeUpdater, updateAllRelativeTimes, escapeHtml } from './utils/helpers.js';
+import { animateLayoutTransition } from './utils/text-reflow-flip.js';
 import { initSelectionToolbar } from './components/selection-toolbar.js';
 import './components/lorebook-ui.js';
 
@@ -160,6 +161,21 @@ async function init() {
   // Update user name display
   const userNameDisplay = document.getElementById('user-name-display');
   const userMorphContainer = document.getElementById('user-name-morph-container');
+  const userNameMeasureCanvas = document.createElement('canvas');
+  const measureUserNameWidth = (el, text) => {
+    if (!text) return 30;
+    try {
+      const ctx = userNameMeasureCanvas.getContext('2d');
+      if (ctx && el) {
+        const cs = window.getComputedStyle(el);
+        ctx.font = cs.font || `${cs.fontWeight || '500'} ${cs.fontSize || '13.6px'} ${cs.fontFamily || 'Inter, sans-serif'}`;
+        return Math.ceil(ctx.measureText(text).width);
+      }
+    } catch {
+      // Fallback to DOM measurement below
+    }
+    return el?.scrollWidth || 30;
+  };
   const updateUserNameDisplay = () => {
     const settings = settingsStore.get();
     const personaId = appState.currentChat?.persona_id || 'default';
@@ -176,13 +192,18 @@ async function init() {
     }
     if (userMorphContainer) {
       requestAnimationFrame(() => {
-        const textWidth = userNameDisplay?.scrollWidth || 30;
-        const triggerWidth = Math.max(90, Math.min(180, textWidth + 56));
+        const textWidth = measureUserNameWidth(userNameDisplay, name);
+        // 56px = 16px*2 padding + 16px icon + 8px gap, + 4px rounding buffer
+        // Cap at 220px (160px text area, matching #user-name-display max-width)
+        const triggerWidth = Math.max(96, Math.min(220, textWidth + 60));
         userMorphContainer.style.setProperty('--morph-collapsed-width', `${triggerWidth}px`);
       });
     }
   };
   updateUserNameDisplay();
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => updateUserNameDisplay());
+  }
   
   // Expose to window so other files can trigger it
   window.updateUserNameDisplay = updateUserNameDisplay;
@@ -437,7 +458,10 @@ async function init() {
   }
 
   function toggleLeftSidebar() {
-    const isCollapsed = document.body.classList.toggle('sidebar-collapsed');
+    let isCollapsed = false;
+    animateLayoutTransition(() => {
+      isCollapsed = document.body.classList.toggle('sidebar-collapsed');
+    }, { targets: 'main' });
     if (btnToggleSidebar) {
       btnToggleSidebar.title = isCollapsed ? 'Expand sidebar' : 'Collapse sidebar';
     }

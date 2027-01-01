@@ -74,7 +74,7 @@
      - **Layer 1 (`::before` pseudo-element on shell):** `inset: 0; border-radius: 28px; background: rgba(14, 15, 20, 0.28); backdrop-filter: blur(12px) saturate(1.25); border: 1px solid rgba(255, 255, 255, 0.14);`.
      - **Layer 2 (detached floating modules above `::before`):** Title pill (`height: 42px; border-radius: 999px`), circular close button (`42×42px`), detached left nav card (`border-radius: 20px`), and detached main workspace card (`border-radius: 20px`) with `background: rgba(22, 24, 31, 0.46); backdrop-filter: blur(42px) saturate(1.35); border: 1px solid rgba(255, 255, 255, 0.11);`.
      - **Backdrop:** Soft unblurred dim (`rgba(0, 0, 0, 0.22–0.24)`) so live chat content stays visible through both glass layers.
-   - **Applied to:** Advanced Settings (`#advanced-settings-modal`), GenAI Context Breakdown (`#modal-genai-fetched-data`), Lorebooks (`#lorebook-editor-modal`), Novelty Ledger (`#novelty-ledger-modal`). All new or redesigned full-size modals should follow this pattern.
+   - **Applied to:** Advanced Settings (`#advanced-settings-modal`), Settings & subviews (`#settings-panel`, `#modal-settings-game`, `#cowriter-settings-modal`, `#game-settings-modal`), GenAI Context Breakdown (`#modal-genai-fetched-data`), Lorebooks (`#lorebook-editor-modal`), Character Gallery (`#character-gallery-modal`), Novelty Ledger (`#novelty-ledger-modal`). All new or redesigned full-size modals should follow this pattern.
 
 2. **Modal Stacking — No Background Push-Back / Blur:**
    - **Deprecated behavior:** Pushing/scaling/blurring `.sidebar`, `.main-content`, and `.right-sidebar` backward when opening modals is **removed** (adopted from Advanced Settings).

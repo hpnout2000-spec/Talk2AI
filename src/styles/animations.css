@@ -808,6 +808,24 @@
   transition: opacity 0.14s ease-out;
 }
 
+/* Pre-mounted AI Processing/Thinking row: reserves its exact height from Frame 0
+   while staying hidden until the user's flying bubble lands, then reveals in place (zero jump) */
+.message.is-launch-gated,
+.genai-msg.is-launch-gated {
+  opacity: 0;
+  transform: translateY(6px);
+  pointer-events: none;
+  transition: none !important;
+  animation: none !important;
+}
+
+.message.is-launch-revealed,
+.genai-msg.is-launch-revealed {
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 0.2s ease-out, transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* Geometric placeholder & caret clearance while launched text leaves the input box */
 .launch-placeholder-clear {
   caret-color: transparent !important;

@@ -325,7 +325,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
 
   if (!modalHeader || !modalBody || !h2 || !rootCardsGrid) return;
 
-  // Cloud progressive blur helper (Apple Liquid Glass multi-step blur)
+  // Cloud progressive blur helper (Apple Liquid Glass multi-step blur for floating pills over content)
   function createCloudBlur() {
     const cloud = document.createElement('div');
     cloud.className = 'cloud-progressive-blur';
@@ -344,10 +344,9 @@ function setupSettingsMorphing(panel, helpers = {}) {
   const VIEW_CONFIG = {
     root: {
       title: 'Settings',
-      maxWidth: 680,
+      maxWidth: 620,
       footer: 'none',
-      parent: null,
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`
+      parent: null
     },
     connection: {
       title: 'Connections',
@@ -355,8 +354,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       sourceModalId: 'modal-settings-connection',
       maxWidth: 540,
       footer: 'save',
-      parent: 'root',
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>`
+      parent: 'root'
     },
     features: {
       title: 'Features',
@@ -364,8 +362,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       sourceModalId: 'modal-settings-features',
       maxWidth: 480,
       footer: 'save',
-      parent: 'root',
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`
+      parent: 'root'
     },
     language: {
       title: 'Language',
@@ -374,8 +371,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       maxWidth: 520,
       footer: 'save',
       parent: 'root',
-      onEnter: () => helpers.updateTranslationModelUI?.(),
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`
+      onEnter: () => helpers.updateTranslationModelUI?.()
     },
     interface: {
       title: 'Interface',
@@ -383,8 +379,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       sourceModalId: 'modal-settings-interface',
       maxWidth: 480,
       footer: 'save',
-      parent: 'root',
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`
+      parent: 'root'
     },
     imagegen: {
       title: 'Image Gen',
@@ -392,8 +387,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       sourceModalId: 'modal-settings-imagegen',
       maxWidth: 540,
       footer: 'save',
-      parent: 'root',
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`
+      parent: 'root'
     },
     genai: {
       title: 'GenAI Assistant',
@@ -401,8 +395,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       sourceModalId: 'modal-settings-genai',
       maxWidth: 500,
       footer: 'save',
-      parent: 'root',
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 20px; height: 20px; color: var(--text-accent);"><path d="M11.5 12.5 C 14 10, 17.5 5.5, 23 1 C 18.5 6.5, 14 11, 13 14" /><path d="M10 11 C 12.5 8.5, 16 4, 23 1" /><path d="M9 4 Q9 15 20 15 Q9 15 9 23 Q9 15 1 15 Q9 15 9 4 Z" /></svg>`
+      parent: 'root'
     },
     'genai-memories': {
       title: 'GenAI Memories',
@@ -410,8 +403,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       maxWidth: 600,
       footer: 'none',
       parent: 'genai',
-      flexColumn: true,
-      icon: ''
+      flexColumn: true
     },
     'genai-smart-context': {
       title: 'Smart Context',
@@ -419,8 +411,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       maxWidth: 620,
       footer: 'none',
       parent: 'genai',
-      flexColumn: true,
-      icon: ''
+      flexColumn: true
     },
     'genai-skills': {
       title: 'Manage Skills',
@@ -428,8 +419,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       maxWidth: 620,
       footer: 'none',
       parent: 'genai',
-      flexColumn: true,
-      icon: ''
+      flexColumn: true
     },
     'genai-web-search': {
       title: 'Web Search',
@@ -437,8 +427,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       maxWidth: 480,
       footer: 'none',
       parent: 'genai',
-      flexColumn: true,
-      icon: ''
+      flexColumn: true
     },
     storage: {
       title: 'Storage Analyzer',
@@ -447,8 +436,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       maxWidth: 760,
       fixedHeight: true,
       footer: 'storage',
-      parent: 'root',
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><rect x="2" y="4" width="20" height="16" rx="2" ry="2"/><line x1="6" y1="8" x2="6.01" y2="8"/><line x1="6" y1="12" x2="6.01" y2="12"/><line x1="6" y1="16" x2="6.01" y2="16"/></svg>`
+      parent: 'root'
     },
     'storage-inspect': {
       title: 'Item Inspection',
@@ -457,8 +445,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
       maxWidth: 540,
       footer: 'storage-inspect',
       parent: 'storage',
-      flexColumn: true,
-      icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" style="width: 20px; height: 20px; color: var(--text-accent);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`
+      flexColumn: true
     }
   };
 
@@ -491,7 +478,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
   headerLeft.appendChild(backBtn);
   headerLeft.appendChild(h2);
 
-  // 2. Setup h2 title with cloud blur and crossfading title items for every view
+  // 2. Setup h2 title pill with progressive blur and clean monochrome crossfading title items
   h2.innerHTML = '';
   h2.appendChild(createCloudBlur());
 
@@ -502,7 +489,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
     const item = document.createElement('div');
     item.className = `settings-title-item${viewId === 'root' ? ' active' : ''}`;
     item.dataset.titleView = viewId;
-    item.innerHTML = `${cfg.icon}<span>${cfg.title}</span>`;
+    item.innerHTML = `<span>${cfg.title}</span>`;
     titleContainer.appendChild(item);
     titleItems[viewId] = item;
   });
@@ -545,7 +532,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
     viewElements[viewId] = viewEl;
   });
 
-  // 5. Build floating liquid-glass footers
+  // 5. Build floating liquid-glass footers (hovering centered over scrolled content)
   // 5a. Standard Save Changes floating pod
   const saveFooter = document.createElement('div');
   saveFooter.className = 'settings-float-footer';
@@ -640,6 +627,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
   let openedFromExternal = false;
   let activeCleanup = null;
   let activeTimeout = null;
+  let activeRaf = null;
   let resetTimer = null;
 
   settingsContent.dataset.activeView = 'root';
@@ -692,7 +680,7 @@ function setupSettingsMorphing(panel, helpers = {}) {
 
     const prevView = currentView;
     const targetCfg = VIEW_CONFIG[targetView];
-    const targetMaxWidth = targetCfg.maxWidth || 680;
+    const targetMaxWidth = targetCfg.maxWidth || 620;
 
     // Interrupt any in-flight morph smoothly
     if (activeCleanup) {
@@ -713,9 +701,9 @@ function setupSettingsMorphing(panel, helpers = {}) {
       return;
     }
 
-    // Record exact live starting dimensions
-    const startHeight = settingsContent.offsetHeight;
-    const startMaxWidth = parseFloat(getComputedStyle(settingsContent).maxWidth) || (VIEW_CONFIG[prevView]?.maxWidth || 680);
+    // Record exact live subpixel starting dimensions (avoids 1-2px integer rounding jump on cleanup)
+    const startHeight = settingsContent.getBoundingClientRect().height;
+    const startMaxWidth = parseFloat(getComputedStyle(settingsContent).maxWidth) || (VIEW_CONFIG[prevView]?.maxWidth || 620);
 
     // Lock starting dimensions before swapping views
     settingsContent.style.transition = 'none';
@@ -728,52 +716,67 @@ function setupSettingsMorphing(panel, helpers = {}) {
     applyDomState(targetView);
     runHooks(targetView, 'enter');
 
-    // Measure natural target height at targetMaxWidth
-    const maxHeight = Math.floor(window.innerHeight * 0.85);
-    let targetHeight;
-    if (targetCfg.fixedHeight) {
-      targetHeight = Math.min(760, maxHeight);
-    } else {
-      settingsContent.style.maxWidth = `${targetMaxWidth}px`;
-      settingsContent.style.height = 'auto';
-      const naturalHeight = settingsContent.offsetHeight;
-      targetHeight = Math.min(naturalHeight, maxHeight);
-    }
+    // Measure exact CSS-resolved target height (respecting max-height: 85vh and storage min(85vh, 760px))
+    // so clearing inline `height` at transition end matches the final frame to the subpixel (0px jump).
+    settingsContent.style.maxWidth = `${targetMaxWidth}px`;
+    settingsContent.style.height = '';
+    const targetHeight = settingsContent.getBoundingClientRect().height;
 
     // Snap back to starting dimensions before starting transition
     settingsContent.style.height = `${startHeight}px`;
     settingsContent.style.maxWidth = `${startMaxWidth}px`;
     void settingsContent.offsetHeight; // force reflow
 
-    // Animate BOTH height and maxWidth smoothly together
-    settingsContent.style.transition = 'height 0.4s cubic-bezier(0.22, 1, 0.36, 1), max-width 0.4s cubic-bezier(0.22, 1, 0.36, 1)';
-    requestAnimationFrame(() => {
-      settingsContent.style.height = `${targetHeight}px`;
+    const pendingProps = new Set();
+    if (Math.abs(targetHeight - startHeight) > 0.05) pendingProps.add('height');
+    if (Math.abs(targetMaxWidth - startMaxWidth) > 0.05) pendingProps.add('max-width');
+
+    if (pendingProps.size === 0) {
+      settingsContent.style.height = '';
       settingsContent.style.maxWidth = `${targetMaxWidth}px`;
-    });
+      settingsContent.style.transition = '';
+      return;
+    }
 
     const onEnd = (e) => {
       if (e.target !== settingsContent) return;
-      if (e.propertyName !== 'height' && e.propertyName !== 'max-width') return;
-      cleanup(false);
+      if (!pendingProps.has(e.propertyName)) return;
+      pendingProps.delete(e.propertyName);
+      if (pendingProps.size === 0) {
+        cleanup(false);
+      }
     };
 
     const cleanup = (interrupted = false) => {
       settingsContent.removeEventListener('transitionend', onEnd);
+      if (activeRaf) {
+        cancelAnimationFrame(activeRaf);
+        activeRaf = null;
+      }
       if (activeTimeout) {
         clearTimeout(activeTimeout);
         activeTimeout = null;
       }
       activeCleanup = null;
       if (!interrupted) {
+        settingsContent.style.transition = 'none';
         settingsContent.style.height = '';
+        void settingsContent.offsetHeight;
         settingsContent.style.transition = '';
       }
     };
 
     activeCleanup = cleanup;
     settingsContent.addEventListener('transitionend', onEnd);
-    activeTimeout = setTimeout(() => cleanup(false), 460);
+
+    // Animate BOTH height and maxWidth smoothly together; wait for ALL animated properties to finish
+    settingsContent.style.transition = 'height 0.4s cubic-bezier(0.22, 1, 0.36, 1), max-width 0.4s cubic-bezier(0.22, 1, 0.36, 1)';
+    activeRaf = requestAnimationFrame(() => {
+      activeRaf = null;
+      settingsContent.style.height = `${targetHeight}px`;
+      settingsContent.style.maxWidth = `${targetMaxWidth}px`;
+      activeTimeout = setTimeout(() => cleanup(false), 520);
+    });
   }
 
   function pushView(viewId) {
@@ -913,20 +916,23 @@ function applyModelSelection(modelType) {
   const labelEl = document.getElementById('chosen-model-label');
   const gemmaOptions = document.getElementById('model-options-gemma4');
   const glmOptions = document.getElementById('model-options-glm53');
+  const glimmer15Options = document.getElementById('model-options-glimmer15');
   const qwen4Options = document.getElementById('model-options-qwen4');
   const options = document.querySelectorAll('.choose-model-option');
 
   if (labelEl) {
-    const labels = { glm53: 'GLM 5.3 (flash)', gemma4: 'Gemma 4', qwen4: 'Qwen 4', none: 'None' };
+    const labels = { glm53: 'GLM 5.3 (flash)', glimmer15: 'Muse Glimmer 1.5', gemma4: 'Gemma 4', qwen4: 'Qwen 4', none: 'None' };
     labelEl.textContent = labels[modelType] || 'Gemma 4';
   }
 
   if (gemmaOptions && glmOptions) {
     const showGlm = modelType === 'glm53';
+    const showGlimmer15 = modelType === 'glimmer15';
     const showQwen4 = modelType === 'qwen4';
     const showGemma = modelType === 'gemma4';
 
     glmOptions.style.display = showGlm ? 'flex' : 'none';
+    if (glimmer15Options) glimmer15Options.style.display = showGlimmer15 ? 'flex' : 'none';
     if (qwen4Options) qwen4Options.style.display = showQwen4 ? 'flex' : 'none';
     gemmaOptions.style.display = showGemma ? 'flex' : 'none';
 
@@ -1010,6 +1016,22 @@ function initConnectionModelSelector() {
         const updateData = { selected_model_type: model };
         if (model === 'glm53') {
           updateData.glm53_thinking_support = true;
+        } else if (model === 'glimmer15') {
+          updateData.glm53_thinking_support = false;
+          updateData.glimmer15_thinking_support = true;
+          if (!['low', 'medium', 'high', 'xhigh'].includes(cur.reasoning_effort)) {
+            updateData.reasoning_effort = 'xhigh';
+          }
+          if (!['low', 'medium', 'high', 'xhigh'].includes(cur.genai_reasoning_effort)) {
+            updateData.genai_reasoning_effort = 'xhigh';
+          }
+          if (!['low', 'medium', 'high', 'xhigh'].includes(cur.global_tools_reasoning_effort)) {
+            updateData.global_tools_reasoning_effort = 'xhigh';
+          }
+          const glimmerEffortLevel = updateData.global_tools_reasoning_effort || cur.global_tools_reasoning_effort;
+          document.querySelectorAll('#glimmer15-effort-pills .glm-effort-pill').forEach(pill => {
+            pill.classList.toggle('active', pill.dataset.level === glimmerEffortLevel);
+          });
         } else if (model === 'qwen4') {
           updateData.glm53_thinking_support = false;
           updateData.qwen4_thinking_support = true;
@@ -1054,7 +1076,7 @@ function initConnectionModelSelector() {
       const container = pill.closest('.glm-effort-pills');
       const scoped = container ? container.querySelectorAll('.glm-effort-pill') : effortPills;
       scoped.forEach(p => p.classList.toggle('active', p.dataset.level === level));
-      showToast(`Global thinking level set to ${level === 'xhigh' ? 'xHigh' : level.toUpperCase()}`);
+      showToast(`Global thinking level set to ${level === 'xhigh' ? 'xHigh' : (level.charAt(0).toUpperCase() + level.slice(1))}`);
     });
   });
 
@@ -1336,15 +1358,21 @@ function loadSettingsToUI() {
   checkField('setting-gemma4-support', settings.gemma4_support);
   checkField('setting-change-gemma4-thinking-style', settings.change_gemma4_thinking_style);
   checkField('setting-gemma4-google-thinking-preset', settings.gemma4_google_thinking_preset !== false);
-  applyModelSelection(settings.selected_model_type || 'glm53');
-  checkField('setting-glm53-thinking-support', (settings.selected_model_type || 'glm53') === 'glm53');
-  checkField('setting-qwen4-thinking-support', (settings.selected_model_type || 'glm53') === 'qwen4');
+  const modelType = settings.selected_model_type || 'glm53';
+  applyModelSelection(modelType);
+  checkField('setting-glm53-thinking-support', modelType === 'glm53');
+  checkField('setting-qwen4-thinking-support', modelType === 'qwen4');
   checkField('setting-glm53-clear-thinking', settings.glm53_clear_thinking !== false);
-  const allowedEfforts = ['low', 'high', 'max', 'xhigh'];
+  const allowedEfforts = modelType === 'glimmer15'
+    ? ['low', 'medium', 'high', 'xhigh']
+    : ['low', 'high', 'max', 'xhigh'];
   const glmEffortLevel = allowedEfforts.includes(settings.global_tools_reasoning_effort)
     ? settings.global_tools_reasoning_effort
-    : ((settings.selected_model_type === 'qwen4') ? 'xhigh' : 'max');
+    : ((modelType === 'qwen4' || modelType === 'glimmer15') ? 'xhigh' : 'max');
   document.querySelectorAll('#glm-effort-pills .glm-effort-pill').forEach(pill => {
+    pill.classList.toggle('active', pill.dataset.level === glmEffortLevel);
+  });
+  document.querySelectorAll('#glimmer15-effort-pills .glm-effort-pill').forEach(pill => {
     pill.classList.toggle('active', pill.dataset.level === glmEffortLevel);
   });
   document.querySelectorAll('#qwen4-effort-pills .glm-effort-pill').forEach(pill => {
@@ -1484,12 +1512,15 @@ async function saveSettings() {
     gemma4_google_thinking_preset: getChecked('setting-gemma4-google-thinking-preset'),
     selected_model_type: currentSelectedModelType,
     glm53_thinking_support: currentSelectedModelType === 'glm53',
+    glimmer15_thinking_support: currentSelectedModelType === 'glimmer15',
     qwen4_thinking_support: currentSelectedModelType === 'qwen4',
     glm53_clear_thinking: getChecked('setting-glm53-clear-thinking'),
     global_tools_reasoning_effort: (() => {
-      const containerId = currentSelectedModelType === 'qwen4' ? 'qwen4-effort-pills' : 'glm-effort-pills';
+      const containerId = currentSelectedModelType === 'qwen4'
+        ? 'qwen4-effort-pills'
+        : (currentSelectedModelType === 'glimmer15' ? 'glimmer15-effort-pills' : 'glm-effort-pills');
       const active = document.querySelector(`#${containerId} .glm-effort-pill.active`)?.dataset.level;
-      return active || current.global_tools_reasoning_effort || (currentSelectedModelType === 'qwen4' ? 'xhigh' : 'max');
+      return active || current.global_tools_reasoning_effort || ((currentSelectedModelType === 'qwen4' || currentSelectedModelType === 'glimmer15') ? 'xhigh' : 'max');
     })(),
     legacy_jinja_support: getChecked('setting-legacy-jinja-support'),
     jinja_adaptive_thinking: getChecked('setting-jinja-adaptive-thinking'),

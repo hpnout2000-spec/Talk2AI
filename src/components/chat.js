@@ -10,6 +10,14 @@ import { gameStore } from '../services/game-store.js';
 import { api, stripThinkingTags } from '../services/api.js';
 import { settingsStore } from '../services/settings-store.js';
 import { lorebookStore, idbGet, idbSet } from '../services/lorebook-store.js';
+import { skillsStore } from '../services/skills-store.js';
+import {
+  knowledgeTool,
+  buildChatKnowledgeOpenAITools,
+  buildChatKnowledgeToolDirective,
+  extractChatKnowledgeToolCall,
+} from '../services/genai-tools/knowledge-tool.js';
+import { toolRegistry, normalizeToolCall, WRENCH_SVG } from '../services/genai-tools/index.js';
 import { memoryService } from '../services/memory-service.js';
 import { noveltyLedgerService } from '../services/novelty-ledger-service.js';
 import { openNoveltyLedgerModal } from './novelty-ledger-viewer.js';
@@ -34,6 +42,7 @@ import {
 } from '../utils/helpers.js';
 import morphdom from '../vendor/morphdom.js';
 import { perf } from '../utils/perf.js';
+import { animateLayoutTransition } from '../utils/text-reflow-flip.js';
 import { groupChatStore } from '../services/group-chat-store.js';
 import { buildGroupApiMessages } from './group-chat-view.js';
 import { generateImageComfyUI } from '../services/comfyui-service.js';
@@ -72,6 +81,345 @@ import {
 // Lazy notify GenAI panel when a response arrives (avoids circular import)
 function notifyGenAI(response, characterName) {
   import('../components/genai-panel.js').then(m => m.notifyGenAIResponse(response, characterName)).catch(() => { });
+}
+
+// ─── Character Chat Knowledge RAG Helpers ───────────────────────────
+const BUILTIN_GENAI_ONLY_SKILLS = new Set([
+  'nhentai',
+  'gelbooru',
+  'Internet Browser.json',
+  'App Settings.json',
+  'GenAI Features.json',
+  'VibeChatting Guide.txt'
+]);
+
+const MAX_CHAT_KNOWLEDGE_TOOL_ROUNDS = 5;
+
+function isChatNativeToolCallingEnabled(settings = settingsStore.get()) {
+  if ((settings?.completion_mode || 'chat_completion') === 'text_completion') return false;
+  return !!(settings?.native_tool_calls || settings?.genai_tool_calling_mode === 'native' || settings?.gemma4_support);
+}
+
+function getChatActiveKnowledgeSkillIds(session) {
+  if (!session || !Array.isArray(session.active_knowledge_skills)) return [];
+  return session.active_knowledge_skills.filter(Boolean);
+}
+
+async function getChatActiveKnowledgeSkills(session) {
+  const ids = getChatActiveKnowledgeSkillIds(session);
+  if (ids.length === 0) return [];
+  try {
+    const all = await skillsStore.getSkills();
+    return ids.map(id => all.find(s => s.filename === id)).filter(Boolean);
+  } catch (e) {
+    console.warn('Failed to resolve active chat knowledge skills:', e);
+    return [];
+  }
+}
+
+function buildKnowledgeToolsBarHtml(toolLog = []) {
+  if (!Array.isArray(toolLog) || toolLog.length === 0) return '';
+  return toolLog.map(item => {
+    if (item.state === 'working') {
+      return `<div class="chat-knowledge-tool-item"><span class="chat-knowledge-tool-working">${WRENCH_SVG}${escapeHtml(item.workingText || 'Knowledge · Working...')}</span></div>`;
+    }
+    return `<div class="chat-knowledge-tool-item">${item.badgeHtml || ''}</div>`;
+  }).join('');
+}
+
+function renderChatKnowledgeToolsBar(msgElement, toolLog = []) {
+  if (!msgElement) return;
+  const bubbleEl = msgElement.querySelector('.message-content');
+  if (!bubbleEl) return;
+  let bar = bubbleEl.querySelector('.chat-knowledge-tools');
+  if (!toolLog || toolLog.length === 0) {
+    if (bar) bar.remove();
+    return;
+  }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.className = 'chat-knowledge-tools';
+    const textEl = bubbleEl.querySelector('.message-text');
+    if (textEl) bubbleEl.insertBefore(bar, textEl);
+    else bubbleEl.prepend(bar);
+  }
+  bar.innerHTML = buildKnowledgeToolsBarHtml(toolLog);
+}
+
+function parseNativeKnowledgeCalls(rawToolCalls) {
+  if (!Array.isArray(rawToolCalls) || rawToolCalls.length === 0) return [];
+  const parsed = [];
+  for (let i = 0; i < rawToolCalls.length; i++) {
+    const tc = rawToolCalls[i];
+    const fnName = tc?.function?.name || '';
+    const { tool, action: subAction } = toolRegistry.sanitizeNativeToolName(fnName);
+    if (tool !== 'knowledge') continue;
+
+    let argsObj = {};
+    const rawArgs = tc?.function?.arguments;
+    if (typeof rawArgs === 'string' && rawArgs.trim()) {
+      try {
+        argsObj = JSON.parse(rawArgs);
+      } catch {
+        try {
+          const fixed = rawArgs
+            .replace(/'([^']*)'/g, '"$1"')
+            .replace(/,[\s\n]*\}/g, '}')
+            .replace(/,[\s\n]*\]/g, ']');
+          argsObj = JSON.parse(fixed);
+        } catch {
+          argsObj = {};
+        }
+      }
+    } else if (rawArgs && typeof rawArgs === 'object') {
+      argsObj = rawArgs;
+    }
+
+    const call = normalizeToolCall({
+      tool: 'knowledge',
+      ...(subAction && !argsObj.action ? { action: subAction } : {}),
+      ...argsObj
+    });
+    if (call && call.tool === 'knowledge') {
+      const callId = tc.id || `chat_kb_${Date.now()}_${i}`;
+      parsed.push({
+        call,
+        callId,
+        rawToolCall: {
+          id: callId,
+          type: 'function',
+          function: {
+            name: 'knowledge',
+            arguments: typeof rawArgs === 'string' ? rawArgs : JSON.stringify(argsObj)
+          }
+        }
+      });
+    }
+  }
+  return parsed;
+}
+
+async function runChatStreamWithKnowledge({
+  session,
+  settings,
+  apiMessages,
+  baseApiOptions,
+  msgElement,
+  contentEl,
+  bubbleEl,
+  getVisibleText,
+  resetRoundState,
+  onChunk,
+  onThinkingChunk,
+  onFinalDone,
+  onFinalError,
+}) {
+  const activeKnowledgeSkills = await getChatActiveKnowledgeSkills(session);
+  const activeFolderSkills = activeKnowledgeSkills.filter(s => s.is_folder);
+  const activeSkillIds = activeKnowledgeSkills.map(s => s.filename);
+
+  // Fast path: no active Folder Skills -> single direct streamChat call (zero overhead)
+  if (activeFolderSkills.length === 0) {
+    await api.streamChat(
+      apiMessages,
+      appState.abortController.signal,
+      onChunk,
+      (meta = {}) => onFinalDone(meta, []),
+      onFinalError,
+      baseApiOptions,
+      onThinkingChunk
+    );
+    return;
+  }
+
+  const useNative = isChatNativeToolCallingEnabled(settings);
+  const nativeTools = useNative ? buildChatKnowledgeOpenAITools(activeFolderSkills) : null;
+  const workingMessages = apiMessages.map(m => ({ ...m }));
+  const knowledgeToolLog = [];
+
+  for (let round = 0; round <= MAX_CHAT_KNOWLEDGE_TOOL_ROUNDS; round++) {
+    if (appState.abortController?.signal?.aborted) {
+      onFinalError(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+      return;
+    }
+
+    const roundAbort = new AbortController();
+    let midStreamToolCall = null;
+    const onParentAbort = () => roundAbort.abort();
+    appState.abortController?.signal?.addEventListener('abort', onParentAbort, { once: true });
+
+    const roundApiOptions = {
+      ...baseApiOptions,
+      ...(nativeTools && round < MAX_CHAT_KNOWLEDGE_TOOL_ROUNDS
+        ? {
+            tools: nativeTools,
+            tool_choice: 'auto',
+            onToolCallDelta: () => {
+              if (headerCharStatus) {
+                headerCharStatus.classList.add('generating');
+                headerCharStatus.textContent = 'Searching knowledge...';
+              }
+            }
+          }
+        : {})
+    };
+
+    const roundResult = await new Promise((resolve) => {
+      api.streamChat(
+        workingMessages,
+        roundAbort.signal,
+        (chunk) => {
+          onChunk(chunk);
+          if (round < MAX_CHAT_KNOWLEDGE_TOOL_ROUNDS && !midStreamToolCall) {
+            const visible = getVisibleText();
+            const detected = extractChatKnowledgeToolCall(visible);
+            if (detected && detected.action) {
+              midStreamToolCall = detected;
+              roundAbort.abort();
+            }
+          }
+        },
+        (meta = {}) => {
+          resolve({ status: 'done', meta });
+        },
+        (err) => {
+          if (midStreamToolCall && !appState.abortController?.signal?.aborted) {
+            resolve({ status: 'mid_tool', call: midStreamToolCall });
+          } else {
+            resolve({ status: 'error', err });
+          }
+        },
+        roundApiOptions,
+        onThinkingChunk
+      );
+    }).finally(() => {
+      appState.abortController?.signal?.removeEventListener('abort', onParentAbort);
+    });
+
+    if (roundResult.status === 'error') {
+      onFinalError(roundResult.err);
+      return;
+    }
+
+    const meta = roundResult.meta || {};
+    const nativeCalls = parseNativeKnowledgeCalls(meta.tool_calls);
+    const promptCall = roundResult.status === 'mid_tool'
+      ? roundResult.call
+      : (nativeCalls.length === 0 ? extractChatKnowledgeToolCall(getVisibleText()) : null);
+
+    const hasToolCalls = (nativeCalls.length > 0 || !!promptCall) && round < MAX_CHAT_KNOWLEDGE_TOOL_ROUNDS;
+
+    if (!hasToolCalls) {
+      await onFinalDone(meta, knowledgeToolLog);
+      return;
+    }
+
+    // Stop any active reveal animation before switching to tool execution
+    if (contentEl?._revealInterval) {
+      cancelAnimationFrame(contentEl._revealInterval);
+      contentEl._revealInterval = null;
+    }
+    removeChatCursor();
+
+    // Remove trailing assistant prefill message from workingMessages before pushing tool call turn
+    if (
+      workingMessages.length > 0 &&
+      workingMessages[workingMessages.length - 1].role === 'assistant' &&
+      !workingMessages[workingMessages.length - 1].tool_calls
+    ) {
+      workingMessages.pop();
+    }
+
+    if (nativeCalls.length > 0) {
+      const preText = stripJsonBlocks(getVisibleText(), false);
+      workingMessages.push({
+        role: 'assistant',
+        content: preText || null,
+        tool_calls: nativeCalls.map(n => n.rawToolCall)
+      });
+
+      for (const item of nativeCalls) {
+        const logEntry = {
+          action: item.call,
+          state: 'working',
+          workingText: knowledgeTool.formatWorking(item.call),
+          badgeHtml: ''
+        };
+        knowledgeToolLog.push(logEntry);
+        renderChatKnowledgeToolsBar(msgElement, knowledgeToolLog);
+        if (headerCharStatus) {
+          headerCharStatus.classList.add('generating');
+          headerCharStatus.textContent = logEntry.workingText;
+        }
+        scrollToBottom(false);
+
+        const execResult = await knowledgeTool.execute(item.call, {
+          activeSkills: activeSkillIds,
+          activeFolderSkills,
+          forceKnowledgeTool: true
+        });
+        logEntry.state = 'done';
+        logEntry.badgeHtml = execResult?.error
+          ? toolRegistry.formatResultBadge(item.call, execResult)
+          : knowledgeTool.formatBadge(item.call, execResult);
+        renderChatKnowledgeToolsBar(msgElement, knowledgeToolLog);
+        scrollToBottom(false);
+
+        workingMessages.push({
+          role: 'tool',
+          tool_call_id: item.callId,
+          name: 'knowledge',
+          content: JSON.stringify(execResult)
+        });
+      }
+    } else if (promptCall) {
+      const logEntry = {
+        action: promptCall,
+        state: 'working',
+        workingText: knowledgeTool.formatWorking(promptCall),
+        badgeHtml: ''
+      };
+      knowledgeToolLog.push(logEntry);
+      renderChatKnowledgeToolsBar(msgElement, knowledgeToolLog);
+      if (headerCharStatus) {
+        headerCharStatus.classList.add('generating');
+        headerCharStatus.textContent = logEntry.workingText;
+      }
+      scrollToBottom(false);
+
+      const execResult = await knowledgeTool.execute(promptCall, {
+        activeSkills: activeSkillIds,
+        activeFolderSkills,
+        forceKnowledgeTool: true
+      });
+      logEntry.state = 'done';
+      logEntry.badgeHtml = execResult?.error
+        ? toolRegistry.formatResultBadge(promptCall, execResult)
+        : knowledgeTool.formatBadge(promptCall, execResult);
+      renderChatKnowledgeToolsBar(msgElement, knowledgeToolLog);
+      scrollToBottom(false);
+
+      workingMessages.push({
+        role: 'assistant',
+        content: JSON.stringify(promptCall)
+      });
+      workingMessages.push({
+        role: 'user',
+        content: `[KNOWLEDGE TOOL RESULT]\n${JSON.stringify(execResult)}\n\nContinue naturally in character using the retrieved information (or emit another {"tool":"knowledge",...} call on its own line if you need to read/update another file). Do not mention the tool unless speaking OOC.`
+      });
+    }
+
+    // Prepare clean state for next streaming round
+    resetRoundState();
+    if (bubbleEl) bubbleEl.classList.add('thinking-only');
+    if (contentEl) {
+      contentEl.innerHTML = createThinkingBlockHTML('', true, false, 0, settings.reasoning_effort, settings.max_tokens);
+    }
+    if (headerCharStatus) {
+      headerCharStatus.classList.add('generating');
+      headerCharStatus.textContent = 'Generating...';
+    }
+  }
 }
 
 /**
@@ -1433,6 +1781,11 @@ export function initChat() {
     const btnChatPlusLorebooks = document.getElementById('btn-chat-plus-lorebooks');
     const btnChatLorebooksBack = document.getElementById('btn-chat-lorebooks-back');
     const btnChatLorebooksManage = document.getElementById('btn-chat-lorebooks-manage');
+    const btnChatPlusKnowledge = document.getElementById('btn-chat-plus-knowledge');
+    const btnChatKnowledgeBack = document.getElementById('btn-chat-knowledge-back');
+    const btnChatKnowledgeManage = document.getElementById('btn-chat-knowledge-manage');
+    const lorebooksSubView = document.getElementById('chat-plus-lorebooks-view');
+    const knowledgeSubView = document.getElementById('chat-plus-knowledge-view');
 
     btnChatPlus.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1472,6 +1825,8 @@ export function initChat() {
     if (btnChatPlusLorebooks && chatPlusSlider) {
       btnChatPlusLorebooks.addEventListener('click', async (e) => {
         e.stopPropagation();
+        if (lorebooksSubView) lorebooksSubView.classList.remove('hidden');
+        if (knowledgeSubView) knowledgeSubView.classList.add('hidden');
         chatPlusSlider.style.transform = 'translateX(-50%)';
         await window.renderChatLorebooksList();
         updateChatPlusHeight('chat-plus-lorebooks-view');
@@ -1483,6 +1838,34 @@ export function initChat() {
         e.stopPropagation();
         chatPlusSlider.style.transform = 'translateX(0)';
         updateChatPlusHeight('chat-plus-main');
+      });
+    }
+
+    if (btnChatPlusKnowledge && chatPlusSlider) {
+      btnChatPlusKnowledge.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        if (lorebooksSubView) lorebooksSubView.classList.add('hidden');
+        if (knowledgeSubView) knowledgeSubView.classList.remove('hidden');
+        chatPlusSlider.style.transform = 'translateX(-50%)';
+        await window.renderChatKnowledgeList();
+        updateChatPlusHeight('chat-plus-knowledge-view');
+      });
+    }
+
+    if (btnChatKnowledgeBack && chatPlusSlider) {
+      btnChatKnowledgeBack.addEventListener('click', (e) => {
+        e.stopPropagation();
+        chatPlusSlider.style.transform = 'translateX(0)';
+        updateChatPlusHeight('chat-plus-main');
+      });
+    }
+
+    if (btnChatKnowledgeManage) {
+      btnChatKnowledgeManage.addEventListener('click', (e) => {
+        e.stopPropagation();
+        chatPlusPopover.classList.add('hidden');
+        if (window.renderSkills) window.renderSkills();
+        openSettingsView('genai-skills', { fromExternal: true });
       });
     }
 
@@ -1592,6 +1975,108 @@ export function initChat() {
     });
   };
 
+  window.renderChatKnowledgeList = async function() {
+    const container = document.getElementById('chat-knowledge-list');
+    if (!container) return;
+
+    let allSkills = [];
+    try {
+      allSkills = await skillsStore.getSkills();
+    } catch (e) {
+      console.warn('Failed to load skills for Character Chat:', e);
+    }
+
+    const eligible = allSkills.filter(s => !s.is_default && !BUILTIN_GENAI_ONLY_SKILLS.has(s.filename));
+    container.innerHTML = '';
+
+    if (eligible.length === 0) {
+      container.innerHTML = '<div style="padding: 12px; text-align: center; color: var(--text-tertiary); font-size: 12px;">No custom skills or knowledge folders yet.</div>';
+      return;
+    }
+
+    const session = appState.currentChat || chatStore.getCurrentSession();
+    const activeIds = getChatActiveKnowledgeSkillIds(session);
+
+    eligible.forEach(skill => {
+      const isActive = activeIds.includes(skill.filename);
+      const subtitle = skill.is_folder
+        ? `Folder · ${skill.file_count || 0} file${(skill.file_count || 0) === 1 ? '' : 's'}`
+        : (skill.filename.toLowerCase().endsWith('.json') ? 'JSON skill' : 'Text skill');
+      const iconSvg = skill.is_folder
+        ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;flex-shrink:0;opacity:0.85;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`
+        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:13px;height:13px;flex-shrink:0;opacity:0.75;"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>`;
+
+      const btn = document.createElement('button');
+      btn.className = 'dropdown-option';
+      btn.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: var(--radius-sm); border: none; background: transparent; cursor: pointer; width: 100%; text-align: left; gap: 8px;';
+      btn.innerHTML = `
+        <span style="display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; flex: 1;">
+          <span style="display: flex; align-items: center; gap: 6px; font-weight: 500; font-size: var(--text-sm); color: var(--text-primary); width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${iconSvg}<span style="overflow: hidden; text-overflow: ellipsis;">${escapeHtml(skill.name)}</span></span>
+          <span style="font-size: 11px; color: var(--text-tertiary);">${escapeHtml(subtitle)}</span>
+        </span>
+        <label class="toggle-switch small" style="pointer-events: none; flex-shrink: 0;">
+          <input type="checkbox" ${isActive ? 'checked' : ''} />
+          <span class="toggle-slider"></span>
+        </label>
+      `;
+
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const curSession = appState.currentChat || chatStore.getCurrentSession();
+        if (!curSession) {
+          showToast('Open a character chat first', 'info');
+          return;
+        }
+        const curIds = getChatActiveKnowledgeSkillIds(curSession);
+        const nextIds = isActive
+          ? curIds.filter(id => id !== skill.filename)
+          : [...curIds, skill.filename];
+        curSession.active_knowledge_skills = nextIds;
+        await chatStore.saveSession(curSession);
+        await window.renderChatKnowledgeList();
+        await window.syncKnowledgeIndicators();
+        updateContextIndicator();
+      });
+
+      container.appendChild(btn);
+    });
+  };
+
+  window.syncKnowledgeIndicators = async function() {
+    const container = document.getElementById('active-knowledge-container');
+    if (!container) return;
+
+    const session = appState.currentChat || chatStore.getCurrentSession();
+    const activeSkills = await getChatActiveKnowledgeSkills(session);
+    container.innerHTML = '';
+
+    activeSkills.forEach(skill => {
+      const el = document.createElement('div');
+      el.className = 'thinking-effort-wrapper';
+      el.title = skill.is_folder
+        ? `Knowledge Folder ON: ${skill.name} (${skill.file_count || 0} files · RAG Search)`
+        : `Knowledge Skill ON: ${skill.name}`;
+      const iconSvg = skill.is_folder
+        ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`
+        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="width:14px;height:14px;flex-shrink:0;"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg>`;
+      el.innerHTML = `
+        <button class="btn-thinking-effort" style="cursor: default; padding-right: 12px; display: flex; align-items: center; gap: 6px;">
+          ${iconSvg}
+          <span class="thinking-btn-label" style="display: block;">${escapeHtml(skill.name)}</span>
+        </button>
+      `;
+      container.appendChild(el);
+    });
+
+    if (window.updateFeaturesPodWidth) {
+      window.updateFeaturesPodWidth();
+    }
+  };
+
+  window.addEventListener('skills-updated', () => {
+    if (window.syncKnowledgeIndicators) window.syncKnowledgeIndicators();
+  });
+
     btnChatToggleImagegen.addEventListener('click', (e) => {
       e.stopPropagation();
       const current = settingsStore.get();
@@ -1637,6 +2122,7 @@ export function initChat() {
     function refreshThinkingEffortUI() {
       const settings = settingsStore.get();
       const isGlm53 = settings.selected_model_type === 'glm53';
+      const isGlimmer15 = settings.selected_model_type === 'glimmer15';
       const isQwen4 = settings.selected_model_type === 'qwen4';
       const isPreserve = isGlm53 ? true : !!(settings.preserve_thinking ?? settings.genai_preserve_thinking);
       const preserveCheck = document.getElementById('chat-preserve-thinking-toggle-check');
@@ -1645,23 +2131,23 @@ export function initChat() {
         preserveCheck.checked = isPreserve;
       }
       if (preserveRow) {
-        if (isGlm53) {
-          preserveRow.style.cursor = 'default';
-          preserveRow.title = 'Always enabled for GLM 5.3 (Preserved Thinking)';
-        } else {
-          preserveRow.style.cursor = 'pointer';
-          preserveRow.title = '';
-        }
+        preserveRow.classList.toggle('is-locked', isGlm53);
+        preserveRow.title = isGlm53 ? 'Always enabled for GLM 5.3 (Preserved Thinking)' : '';
       }
       let effort = settings.reasoning_effort || 'none';
-      const qwenEnabled = !isGlm53 && !isQwen4 && !!settings.qwen35_thinking_support;
-      const gemmaStyleEnabled = !isGlm53 && !isQwen4 && !!((settings.selected_model_type === 'gemma4' || settings.gemma4_support) && settings.change_gemma4_thinking_style);
+      const qwenEnabled = !isGlm53 && !isGlimmer15 && !isQwen4 && !!settings.qwen35_thinking_support;
+      const gemmaStyleEnabled = !isGlm53 && !isGlimmer15 && !isQwen4 && !!((settings.selected_model_type === 'gemma4' || settings.gemma4_support) && settings.change_gemma4_thinking_style);
       const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
       if (isGlm53) {
         if (!['low', 'high', 'max'].includes(effort)) {
           effort = 'max';
           settingsStore.update('reasoning_effort', 'max');
+        }
+      } else if (isGlimmer15) {
+        if (!['low', 'medium', 'high', 'xhigh'].includes(effort)) {
+          effort = 'xhigh';
+          settingsStore.update('reasoning_effort', 'xhigh');
         }
       } else if (isQwen4) {
         if (!['none', 'low', 'high', 'xhigh'].includes(effort)) {
@@ -1675,7 +2161,7 @@ export function initChat() {
       }
 
       const levelSpan = btnMain?.querySelector('.effort-level-label');
-      if (!isGlm53 && effort === 'none') {
+      if (!isGlm53 && !isGlimmer15 && effort === 'none') {
         wrapper.classList.remove('active');
         if (levelSpan) levelSpan.textContent = '';
       } else {
@@ -1683,7 +2169,7 @@ export function initChat() {
         if (levelSpan) {
           if (isGlm53) {
             levelSpan.textContent = effort === 'low' ? 'Low' : (effort === 'high' ? 'High' : 'Max');
-          } else if (isQwen4) {
+          } else if (isGlimmer15 || isQwen4) {
             levelSpan.textContent = effort === 'xhigh' ? 'xHigh' : (effort.charAt(0).toUpperCase() + effort.slice(1));
           } else if (simplifiedEffort) {
             levelSpan.textContent = effort === 'medium' ? 'Lite' : 'High';
@@ -1699,6 +2185,12 @@ export function initChat() {
           if (val === 'low') { opt.textContent = 'Low'; opt.style.display = ''; }
           else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
           else if (val === 'max') { opt.textContent = 'Max'; opt.style.display = ''; }
+          else { opt.style.display = 'none'; }
+        } else if (isGlimmer15) {
+          if (val === 'low') { opt.textContent = 'Low'; opt.style.display = ''; }
+          else if (val === 'medium') { opt.textContent = 'Medium'; opt.style.display = ''; }
+          else if (val === 'high') { opt.textContent = 'High'; opt.style.display = ''; }
+          else if (val === 'xhigh') { opt.textContent = 'xHigh'; opt.style.display = ''; }
           else { opt.style.display = 'none'; }
         } else if (isQwen4) {
           if (val === 'none') { opt.textContent = 'Off'; opt.style.display = ''; }
@@ -1733,11 +2225,14 @@ export function initChat() {
         const isGlm53 = curSettings.selected_model_type === 'glm53';
         if (isGlm53) return; // Cannot disable when GLM 5.3 is active
         const current = !!(curSettings.preserve_thinking ?? curSettings.genai_preserve_thinking);
+        const nextPreserve = !current;
         settingsStore.save({
           ...curSettings,
-          preserve_thinking: !current,
-          genai_preserve_thinking: !current
+          preserve_thinking: nextPreserve,
+          genai_preserve_thinking: nextPreserve
         });
+        const preserveSettingEl = document.getElementById('setting-preserve-thinking');
+        if (preserveSettingEl) preserveSettingEl.checked = nextPreserve;
         refreshThinkingEffortUI();
         if (window.refreshGenAIThinkingEffortUI) window.refreshGenAIThinkingEffortUI();
       });
@@ -1760,9 +2255,10 @@ export function initChat() {
         const currentSettings = settingsStore.get();
         const currentEffort = currentSettings.reasoning_effort || 'none';
         const isGlm53 = currentSettings.selected_model_type === 'glm53';
+        const isGlimmer15 = currentSettings.selected_model_type === 'glimmer15';
         const isQwen4 = currentSettings.selected_model_type === 'qwen4';
-        const qwenEnabled = !isGlm53 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
-        const gemmaStyleEnabled = !isGlm53 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
+        const qwenEnabled = !isGlm53 && !isGlimmer15 && !isQwen4 && !!currentSettings.qwen35_thinking_support;
+        const gemmaStyleEnabled = !isGlm53 && !isGlimmer15 && !isQwen4 && !!((currentSettings.selected_model_type === 'gemma4' || currentSettings.gemma4_support) && currentSettings.change_gemma4_thinking_style);
         const simplifiedEffort = qwenEnabled || gemmaStyleEnabled;
 
         if (isGlm53) {
@@ -1770,6 +2266,11 @@ export function initChat() {
           if (currentEffort === 'low') nextEffort = 'high';
           else if (currentEffort === 'high') nextEffort = 'max';
           else nextEffort = 'low';
+          settingsStore.save({ ...currentSettings, reasoning_effort: nextEffort, genai_reasoning_effort: nextEffort });
+        } else if (isGlimmer15) {
+          const order = ['low', 'medium', 'high', 'xhigh'];
+          const idx = order.indexOf(currentEffort);
+          const nextEffort = order[(idx + 1) % order.length];
           settingsStore.save({ ...currentSettings, reasoning_effort: nextEffort, genai_reasoning_effort: nextEffort });
         } else if (isQwen4) {
           const order = ['none', 'low', 'high', 'xhigh'];
@@ -1801,9 +2302,10 @@ export function initChat() {
       if (!value || value === 'extended') return;
       const cur = settingsStore.get();
       const isGlm53 = cur.selected_model_type === 'glm53';
+      const isGlimmer15 = cur.selected_model_type === 'glimmer15';
       const isQwen4 = cur.selected_model_type === 'qwen4';
       const updateData = { reasoning_effort: value };
-      if (isGlm53 || isQwen4) {
+      if (isGlm53 || isGlimmer15 || isQwen4) {
         updateData.genai_reasoning_effort = value;
       }
       if (value !== 'none') {
@@ -1856,10 +2358,31 @@ export function initChat() {
     const inner = document.getElementById('chat-pod-features-inner');
     if (!pod || !inner) return;
 
-    // Measure the exact unconstrained width of inner items + pod horizontal padding
+    // Measure visible in-flow children so open position:absolute dropdowns never inflate scrollWidth
     const style = getComputedStyle(pod);
-    const horizontalPadding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
-    const measuredWidth = Math.ceil(inner.scrollWidth + horizontalPadding);
+    const horizontalInset =
+      (parseFloat(style.paddingLeft) || 0) +
+      (parseFloat(style.paddingRight) || 0) +
+      (parseFloat(style.borderLeftWidth) || 0) +
+      (parseFloat(style.borderRightWidth) || 0);
+
+    const innerStyle = getComputedStyle(inner);
+    const gap = parseFloat(innerStyle.columnGap || innerStyle.gap) || 0;
+    let contentWidth = 0;
+    let visibleCount = 0;
+    for (const child of inner.children) {
+      const cs = getComputedStyle(child);
+      if (cs.display === 'none' || cs.position === 'absolute' || cs.position === 'fixed') continue;
+      const childWidth = child.classList.contains('thinking-effort-wrapper')
+        ? child.getBoundingClientRect().width
+        : Math.max(child.getBoundingClientRect().width, child.scrollWidth);
+      if (childWidth <= 0) continue;
+      contentWidth += childWidth + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0);
+      visibleCount++;
+    }
+    if (visibleCount > 1) contentWidth += gap * (visibleCount - 1);
+
+    const measuredWidth = Math.ceil(contentWidth + horizontalInset);
     pod.style.setProperty('--features-pod-width', `${measuredWidth}px`);
   }
   window.updateFeaturesPodWidth = updateFeaturesPodWidth;
@@ -2331,6 +2854,7 @@ export function startNewChat(character = null, greetingIndex = 0) {
     appState.currentChat = session;
     clearMessages();
     if (window.syncLorebookIndicators) window.syncLorebookIndicators();
+    if (window.syncKnowledgeIndicators) window.syncKnowledgeIndicators();
   }
 
   // Show selected greeting (0 = primary first_message, 1+ = alternate_greetings[idx - 1])
@@ -2448,6 +2972,7 @@ export function loadChat(session) {
   updateContinueVisibility();
   window.dispatchEvent(new CustomEvent('genai-active-skills-changed'));
   if (window.syncLorebookIndicators) window.syncLorebookIndicators();
+  if (window.syncKnowledgeIndicators) window.syncKnowledgeIndicators();
 }
 
 // ─── Select Character ───────────────────────────────────────────────
@@ -2764,17 +3289,42 @@ async function sendMessage() {
   );
   const userMsgElement = appendMessage(userMsg, false, character, {
     skipEnterAnim: !!launchSnapshot,
-    skipAutoScroll: !!(launchSnapshot && launchSnapshot.wasScrolledUp),
+    skipAutoScroll: !!launchSnapshot,
   });
   const userContentEl = userMsgElement.querySelector('.message-text');
 
+  // Pre-mount the AI Processing... row on Frame 0 (hidden behind the launch gate, NOT yet in
+  // session.messages) so the feed rises smoothly during the text flight to reserve its exact space
+  // and reveals in place with zero post-landing teleportation.
+  let preflightAssistantEl = null;
   let flightHandle = null;
   if (launchSnapshot && userMsgElement) {
+    const draftAssistantMsg = {
+      id: generateId(),
+      role: 'assistant',
+      content: '',
+      thinking: null,
+      timestamp: new Date().toISOString(),
+      ...(btwMeta || {}),
+    };
+    preflightAssistantEl = appendMessage(draftAssistantMsg, true, character, {
+      skipEnterAnim: true,
+      skipAutoScroll: true,
+    });
+    const preBubbleEl = preflightAssistantEl?.querySelector('.message-content');
+    const preContentEl = preflightAssistantEl?.querySelector('.message-text');
+    if (preBubbleEl) {
+      preBubbleEl.classList.add('thinking-only');
+    }
+    if (preContentEl) {
+      preContentEl.innerHTML = createThinkingBlockHTML('', true, false, 0, settings.reasoning_effort, settings.max_tokens);
+    }
     flightHandle = launchMessageFromInput(launchSnapshot, userMsgElement, {
       bubbleSelector: '.message-content',
       textSelector: '.message-text',
       scrollContainer: messagesContainer,
       useRisingArc: true,
+      gatedEl: preflightAssistantEl,
     });
   }
 
@@ -2802,6 +3352,7 @@ async function sendMessage() {
   }, 0);
 
   if (appState.currentChat?.id !== sendSessionId) {
+    preflightAssistantEl?.remove();
     return;
   }
 
@@ -2821,28 +3372,51 @@ async function sendMessage() {
   setChatActionState('stop');
 
   // Build messages array for API (will use translated_content for user messages if available)
-  const apiMessages = await buildApiMessages(character, session, {
-    jailbreakOverride,
-    activeBtwTurnId: btwTurnId
-  });
+  let apiMessages;
+  try {
+    apiMessages = await buildApiMessages(character, session, {
+      jailbreakOverride,
+      activeBtwTurnId: btwTurnId
+    });
+  } catch (err) {
+    preflightAssistantEl?.remove();
+    appState.isGenerating = false;
+    appState.abortController = null;
+    setChatActionState('send');
+    throw err;
+  }
 
   // Update UI context indicator instantly using the now-warmed cache
   if (!isBtw) {
     updateContextIndicator(true);
   }
 
-  // Add placeholder assistant message
+  // Add placeholder assistant message (adopt pre-mounted gated row in place to avoid any jump)
   const assistantMsg = chatStore.addMessage('assistant', '', null, session, btwMeta);
-  const msgElement = appendMessage(assistantMsg, true, character);
+  let msgElement;
+  if (preflightAssistantEl && preflightAssistantEl.isConnected) {
+    msgElement = preflightAssistantEl;
+    msgElement.dataset.messageId = assistantMsg.id;
+    msgElement.classList.remove('is-launch-gated');
+    populateChatActionsCloud(msgElement, assistantMsg, character);
+    renderMessageSwipeControls(msgElement, assistantMsg, { isStreaming: true });
+    updateRegenerateVisibility();
+    updateContinueVisibility();
+  } else {
+    msgElement = appendMessage(assistantMsg, true, character);
+  }
   const contentEl = msgElement.querySelector('.message-text');
   const bubbleEl = msgElement.querySelector('.message-content');
   if (bubbleEl) {
     bubbleEl.classList.add('thinking-only');
   }
 
-  const assistantPrefill = buildCharacterAssistantPrefill(settings, jailbreakOverride);
+  const assistantPrefill = (apiMessages.length > 0 && apiMessages[apiMessages.length - 1].role === 'assistant')
+    ? buildCharacterAssistantPrefill(settings, jailbreakOverride)
+    : '';
+  let activePrefillForSend = assistantPrefill;
   let modelResponse = '';
-  let fullResponse = assistantPrefill;
+  let fullResponse = activePrefillForSend;
   let thinkingText = '';    // accumulated thinking from delta.reasoning_content
   let isStreaming = true;   // true while generation is in progress
   let hasReceivedFirstChunk = false; // tracks if anything has arrived yet
@@ -2853,8 +3427,8 @@ async function sendMessage() {
 
   const { isCustomPersona: curIsCustomPersona, activePersona: curActivePersona, userName: curUserName } = resolveChatPersona(session);
 
-  let currentPromptProgress = null;
   // Dynamic options override
+  let currentPromptProgress = null;
   const apiOptions = {
     userName: curUserName,
     persona: (curIsCustomPersona && curActivePersona?.description) ? curActivePersona.description : '',
@@ -2868,7 +3442,10 @@ async function sendMessage() {
   };
 
   // Show Processing... immediately in sleek capsule while waiting for API response
-  contentEl.innerHTML = createThinkingBlockHTML('', true, false, 0, settings.reasoning_effort, settings.max_tokens);
+  // (keep existing thinking-snippets node if already pre-mounted so shimmer sweep never resets)
+  if (contentEl && !contentEl.querySelector('thinking-snippets')) {
+    contentEl.innerHTML = createThinkingBlockHTML('', true, false, 0, settings.reasoning_effort, settings.max_tokens);
+  }
 
   // Morphdom options — shared between stream and final renders
   const morphOptions = {
@@ -2923,7 +3500,7 @@ async function sendMessage() {
         if (thinkingText) {
           // delta.reasoning_content path: thinking comes separately
           const merged = mergePrefillWithReasoning(
-            assistantPrefill,
+            activePrefillForSend,
             thinkingText,
             modelResponse,
             settings.reasoning_tag_open,
@@ -3090,13 +3667,44 @@ async function sendMessage() {
   }
 
   try {
-    await api.streamChat(
+    await runChatStreamWithKnowledge({
+      session,
+      settings,
       apiMessages,
-      appState.abortController.signal,
+      baseApiOptions: apiOptions,
+      msgElement,
+      contentEl,
+      bubbleEl,
+      getVisibleText: () => {
+        const isInlineThought = hasInlineThinkingTag(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
+        const useGLM = settings.glm47_support && !isInlineThought;
+        if (thinkingText) {
+          return mergePrefillWithReasoning(activePrefillForSend, thinkingText, modelResponse, settings.reasoning_tag_open, settings.reasoning_tag_close).content || '';
+        }
+        return (useGLM ? parseGLMThinking(fullResponse) : parseStreamThinking(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close)).content || '';
+      },
+      resetRoundState: () => {
+        activePrefillForSend = '';
+        modelResponse = '';
+        fullResponse = '';
+        thinkingText = '';
+        isStreaming = true;
+        hasReceivedFirstChunk = false;
+        thinkingActive = false;
+        thinkingStartTime = Date.now();
+        thinkingTime = 0;
+        thinkingActiveInline = false;
+        if (contentEl) {
+          contentEl._revealProgress = 0;
+          contentEl._rawCharCount = 0;
+          contentEl._latestState = null;
+          contentEl._onRevealFinish = null;
+        }
+      },
       // onChunk (delta.content)
-      (chunk) => {
+      onChunk: (chunk) => {
         modelResponse += chunk;
-        fullResponse = assistantPrefill + modelResponse;
+        fullResponse = activePrefillForSend + modelResponse;
         hasReceivedFirstChunk = true;
         // If thinking was active and we now have content, thinking phase is done
         if (thinkingActive) {
@@ -3105,14 +3713,18 @@ async function sendMessage() {
         }
         scheduleUpdate();
       },
-      // onDone
-      async (meta = {}) => {
+      // onFinalDone
+      onFinalDone: async (meta = {}, knowledgeToolLog = []) => {
         const finishReason = meta?.finish_reason;
         isStreaming = false;
         if (thinkingActive) {
           thinkingActive = false;
           if (thinkingTime === 0) thinkingTime = Math.round((Date.now() - thinkingStartTime) / 1000);
         }
+
+        const persistedKnowledgeTools = (knowledgeToolLog || [])
+          .filter(t => t.state === 'done')
+          .map(t => ({ action: t.action, badgeHtml: t.badgeHtml }));
 
         const finalizeUI = async () => {
           try {
@@ -3121,7 +3733,7 @@ async function sendMessage() {
             let parsedThinking, parsedContent;
             if (thinkingText) {
               const merged = mergePrefillWithReasoning(
-                assistantPrefill,
+                activePrefillForSend,
                 thinkingText,
                 modelResponse,
                 settings.reasoning_tag_open,
@@ -3187,11 +3799,15 @@ async function sendMessage() {
                 ...(parsedThinking !== null ? { thinking: parsedThinking } : {}),
                 ...(thinkingTime !== null ? { thinking_time: thinkingTime } : {}),
                 ...(translatedContent !== null ? { translated_content: translatedContent, show_original: false } : {}),
-                ...(finishReason !== null ? { finish_reason: finishReason } : {})
+                ...(finishReason !== null ? { finish_reason: finishReason } : {}),
+                ...(persistedKnowledgeTools.length > 0 ? { knowledge_tools: persistedKnowledgeTools } : {})
               }, session);
               await chatStore.saveSession(session);
             } else {
               chatStore.updateLastAssistantMessage(originalContent, parsedThinking, session, translatedContent, thinkingTime, finishReason);
+              if (persistedKnowledgeTools.length > 0) {
+                chatStore.updateMessage(assistantMsg.id, { knowledge_tools: persistedKnowledgeTools }, session);
+              }
               await chatStore.saveSession(session);
               updateContextIndicator();
             }
@@ -3315,8 +3931,8 @@ async function sendMessage() {
           await finalizeUI();
         }
       },
-      // onError
-      (err) => {
+      // onFinalError
+      onFinalError: (err) => {
         isStreaming = false;
         if (contentEl._revealInterval) {
           cancelAnimationFrame(contentEl._revealInterval);
@@ -3351,15 +3967,14 @@ async function sendMessage() {
         }
         window.dispatchEvent(new CustomEvent('genai-chat-response-finished', { detail: { error: err?.message } }));
       },
-      apiOptions,
       // onThinkingChunk (delta.reasoning_content from KoboldCpp thinking models)
-      (thinkChunk) => {
+      onThinkingChunk: (thinkChunk) => {
         thinkingText += thinkChunk;
         thinkingActive = true;  // mark thinking phase as active
         hasReceivedFirstChunk = true;
         scheduleUpdate();
       }
-    );
+    });
   } catch (err) {
     console.error('Send error:', err);
     showToast('Failed to send message', 'error');
@@ -4160,9 +4775,39 @@ Before answering, you must use your internal monologue channel.
     console.error('Failed to inject Lorebooks', e);
   }
 
+  // ─── KNOWLEDGE SKILLS / AGENTIC RAG INJECTION ─────────────────────
+  let activeChatFolderSkills = [];
+  try {
+    const activeKnowledgeSkills = await getChatActiveKnowledgeSkills(session);
+    if (activeKnowledgeSkills.length > 0) {
+      activeChatFolderSkills = activeKnowledgeSkills.filter(s => s.is_folder);
+      const kbParts = ['[ACTIVE KNOWLEDGE SKILLS]'];
+      for (const skill of activeKnowledgeSkills) {
+        if (skill.is_folder) {
+          const manifest = await skillsStore.buildFolderSkillManifest(skill);
+          kbParts.push(`### Knowledge Folder: ${skill.name}\n${skill.content || '(No overview content yet)'}\n\n${manifest}`);
+        } else {
+          kbParts.push(`### Skill: ${skill.name}\n${skill.content || ''}`);
+        }
+      }
+      if (activeChatFolderSkills.length > 0) {
+        const useNativeKnowledge = isChatNativeToolCallingEnabled(settings);
+        const directive = buildChatKnowledgeToolDirective(activeChatFolderSkills, { useNativeTools: useNativeKnowledge });
+        if (directive) kbParts.push(directive);
+      }
+      messages.push({ role: 'system', content: kbParts.join('\n\n') });
+    }
+  } catch (e) {
+    console.error('Failed to inject Knowledge Skills', e);
+  }
+
   const isGlm53 = settings.selected_model_type === 'glm53';
-  const shouldClearGlmThinking = isGlm53 && (settings.glm53_clear_thinking !== false);
-  const shouldPreserveGlmThinking = isGlm53 && (settings.glm53_clear_thinking === false);
+  const isGlimmer15 = settings.selected_model_type === 'glimmer15';
+  const glimmerPreserve = !!(settings.preserve_thinking ?? settings.genai_preserve_thinking);
+  const shouldClearGlmThinking = (isGlm53 && (settings.glm53_clear_thinking !== false))
+    || (isGlimmer15 && !glimmerPreserve);
+  const shouldPreserveGlmThinking = (isGlm53 && (settings.glm53_clear_thinking === false))
+    || (isGlimmer15 && glimmerPreserve);
 
   const formatAssistantMsg = (msg) => {
     let content = msg.original_text || msg.content || '';
@@ -4328,8 +4973,12 @@ Before answering, you must use your internal monologue channel.
   }
 
   // ASSISTANT PREFILL (reasoning + jailbreak) — single assistant message
+  // When native Knowledge RAG tools are active and no explicit jailbreak prefill is configured,
+  // omit automatic empty assistant prefill so OpenAI-compatible backends can emit native tool_calls cleanly.
   if (!options.isContinuation) {
-    const prefill = buildCharacterAssistantPrefill(settings, options.jailbreakOverride ?? null);
+    const hasExplicitJailbreak = !!resolveJailbreakPrefill(settings, options.jailbreakOverride ?? null, false);
+    const deferPrefillForNativeKb = activeChatFolderSkills.length > 0 && isChatNativeToolCallingEnabled(settings) && !hasExplicitJailbreak;
+    const prefill = deferPrefillForNativeKb ? '' : buildCharacterAssistantPrefill(settings, options.jailbreakOverride ?? null);
     if (prefill) {
       messages.push({ role: 'assistant', content: prefill });
     }
@@ -4817,6 +5466,7 @@ function applySwipeSnapshotToMsg(msg, snap) {
   msg.original_text = snap.original_text ?? null;
   msg.finish_reason = snap.finish_reason ?? null;
   msg.options = Array.isArray(snap.options) ? [...snap.options] : null;
+  msg.knowledge_tools = Array.isArray(snap.knowledge_tools) && snap.knowledge_tools.length > 0 ? [...snap.knowledge_tools] : undefined;
   if (snap.timestamp) msg.timestamp = snap.timestamp;
 }
 
@@ -4941,6 +5591,9 @@ async function switchMessageSwipe(msg, msgEl, direction) {
     }
   }
 
+  // Sync Knowledge RAG tool badges for this swipe
+  renderChatKnowledgeToolsBar(msgEl, msg.knowledge_tools || []);
+
   // Update timestamp display for this swipe
   const timeEl = msgEl.querySelector('.message-time');
   if (timeEl && msg.timestamp) {
@@ -5062,11 +5715,16 @@ function appendMessage(msg, isStreaming = false, character = null, { skipEnterAn
     ? `<div class="dice-roll-banner" title="Rolled 1–${clampDiceMaxSides(msg.dice_roll.maxSides)}">Dice rolled: ${Number.parseInt(msg.dice_roll.value, 10)}</div>`
     : '';
 
+  const knowledgeToolsHtml = (!isUser && Array.isArray(msg.knowledge_tools) && msg.knowledge_tools.length > 0)
+    ? `<div class="chat-knowledge-tools">${buildKnowledgeToolsBarHtml(msg.knowledge_tools)}</div>`
+    : '';
+
   el.innerHTML = `
     <div class="message-avatar">${avatarHtml}</div>
     <div class="message-body">
       <div class="message-content">
         ${diceRollHtml}
+        ${knowledgeToolsHtml}
         <div class="message-text">${contentHtml || (isStreaming ? '<span class="streaming-cursor"></span>' : '')}</div>
       </div>
       ${swipeHtml}
@@ -6151,9 +6809,12 @@ async function triggerAssistantGeneration(regenOptions = null) {
   updateRegenerateVisibility();
   updateContinueVisibility();
 
-  const assistantPrefill2 = buildCharacterAssistantPrefill(settings, null);
+  const assistantPrefill2 = (apiMessages.length > 0 && apiMessages[apiMessages.length - 1].role === 'assistant')
+    ? buildCharacterAssistantPrefill(settings, null)
+    : '';
+  let activePrefillForRegen = assistantPrefill2;
   let modelResponse2 = '';
-  let fullResponse = assistantPrefill2;
+  let fullResponse = activePrefillForRegen;
   let thinkingText2 = '';  // accumulated from delta.reasoning_content
   let isStreaming2 = true;
   let hasReceivedFirstChunk2 = false;
@@ -6176,7 +6837,10 @@ async function triggerAssistantGeneration(regenOptions = null) {
   };
 
   // Show Processing... immediately in sleek capsule while waiting for API response
-  contentEl.innerHTML = createThinkingBlockHTML('', true, false, 0, settings.reasoning_effort, settings.max_tokens);
+  // (keep existing thinking-snippets node if already pre-mounted so shimmer sweep never resets)
+  if (contentEl && !contentEl.querySelector('thinking-snippets')) {
+    contentEl.innerHTML = createThinkingBlockHTML('', true, false, 0, settings.reasoning_effort, settings.max_tokens);
+  }
 
   const morphOptions2 = {
     childrenOnly: true,
@@ -6216,7 +6880,7 @@ async function triggerAssistantGeneration(regenOptions = null) {
       let displayContent, currentThinking, currentIsInThinking;
       if (thinkingText2) {
         const merged = mergePrefillWithReasoning(
-          assistantPrefill2,
+          activePrefillForRegen,
           thinkingText2,
           modelResponse2,
           settings.reasoning_tag_open,
@@ -6366,13 +7030,46 @@ async function triggerAssistantGeneration(regenOptions = null) {
     });
   }
 
+  renderChatKnowledgeToolsBar(msgElement, []);
+
   try {
-    await api.streamChat(
+    await runChatStreamWithKnowledge({
+      session,
+      settings,
       apiMessages,
-      appState.abortController.signal,
-      (chunk) => {
+      baseApiOptions: apiOptions,
+      msgElement,
+      contentEl,
+      bubbleEl,
+      getVisibleText: () => {
+        const isInlineThought = hasInlineThinkingTag(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close);
+        const useGLM = settings.glm47_support && !isInlineThought;
+        if (thinkingText2) {
+          return mergePrefillWithReasoning(activePrefillForRegen, thinkingText2, modelResponse2, settings.reasoning_tag_open, settings.reasoning_tag_close).content || '';
+        }
+        return (useGLM ? parseGLMThinking(fullResponse) : parseStreamThinking(fullResponse, settings.reasoning_tag_open, settings.reasoning_tag_close)).content || '';
+      },
+      resetRoundState: () => {
+        activePrefillForRegen = '';
+        modelResponse2 = '';
+        fullResponse = '';
+        thinkingText2 = '';
+        isStreaming2 = true;
+        hasReceivedFirstChunk2 = false;
+        thinkingActive2 = false;
+        thinkingStartTime = Date.now();
+        thinkingTime = 0;
+        thinkingActiveInline2 = false;
+        if (contentEl) {
+          contentEl._revealProgress = 0;
+          contentEl._rawCharCount = 0;
+          contentEl._latestState = null;
+          contentEl._onRevealFinish = null;
+        }
+      },
+      onChunk: (chunk) => {
         modelResponse2 += chunk;
-        fullResponse = assistantPrefill2 + modelResponse2;
+        fullResponse = activePrefillForRegen + modelResponse2;
         hasReceivedFirstChunk2 = true;
         if (thinkingActive2) {
           thinkingActive2 = false;
@@ -6380,13 +7077,17 @@ async function triggerAssistantGeneration(regenOptions = null) {
         }
         scheduleUpdate2();
       },
-      async (meta = {}) => {
+      onFinalDone: async (meta = {}, knowledgeToolLog = []) => {
         const finishReason = meta?.finish_reason;
         isStreaming2 = false;
         if (thinkingActive2) {
           thinkingActive2 = false;
           if (thinkingTime === 0) thinkingTime = Math.round((Date.now() - thinkingStartTime) / 1000);
         }
+
+        const persistedKnowledgeTools = (knowledgeToolLog || [])
+          .filter(t => t.state === 'done')
+          .map(t => ({ action: t.action, badgeHtml: t.badgeHtml }));
 
         const finalizeRegenerateUI = async () => {
           try {
@@ -6396,7 +7097,7 @@ async function triggerAssistantGeneration(regenOptions = null) {
 
             if (thinkingText2) {
               const merged = mergePrefillWithReasoning(
-                assistantPrefill2,
+                activePrefillForRegen,
                 thinkingText2,
                 modelResponse2,
                 settings.reasoning_tag_open,
@@ -6464,6 +7165,7 @@ async function triggerAssistantGeneration(regenOptions = null) {
                 original_text: null,
                 finish_reason: finishReason || 'stop',
                 options: null,
+                knowledge_tools: persistedKnowledgeTools.length > 0 ? persistedKnowledgeTools : undefined,
                 timestamp: nowIso,
               }, session);
               const timeEl = msgElement.querySelector('.message-time');
@@ -6474,6 +7176,9 @@ async function triggerAssistantGeneration(regenOptions = null) {
               }
             } else {
               chatStore.updateLastAssistantMessage(originalContent, parsedThinking2, session, translatedContent, thinkingTime, finishReason);
+              chatStore.updateMessage(assistantMsg.id, {
+                knowledge_tools: persistedKnowledgeTools.length > 0 ? persistedKnowledgeTools : undefined
+              }, session);
             }
             await chatStore.saveSession(session);
             updateContextIndicator();
@@ -6594,7 +7299,7 @@ async function triggerAssistantGeneration(regenOptions = null) {
           await finalizeRegenerateUI();
         }
       },
-      (err) => {
+      onFinalError: (err) => {
         isStreaming2 = false;
         if (contentEl._revealInterval) {
           cancelAnimationFrame(contentEl._revealInterval);
@@ -6611,7 +7316,7 @@ async function triggerAssistantGeneration(regenOptions = null) {
           let parsedContentPartial = fullResponse;
           if (thinkingText2) {
             const merged = mergePrefillWithReasoning(
-              assistantPrefill2,
+              activePrefillForRegen,
               thinkingText2,
               modelResponse2,
               settings.reasoning_tag_open,
@@ -6705,15 +7410,14 @@ async function triggerAssistantGeneration(regenOptions = null) {
         updateRegenerateVisibility();
         updateContinueVisibility();
       },
-      apiOptions,
       // onThinkingChunk (delta.reasoning_content from KoboldCpp thinking models)
-      (thinkChunk) => {
+      onThinkingChunk: (thinkChunk) => {
         thinkingText2 += thinkChunk;
         thinkingActive2 = true;
         hasReceivedFirstChunk2 = true;
         scheduleUpdate2();
       }
-    );
+    });
   } catch (err) {
     console.error('Regeneration try/catch error:', err);
     if (isRegenerateSwipe && Array.isArray(assistantMsg.swipes)) {
@@ -6899,6 +7603,7 @@ async function branchCharacterChat(msg) {
     ...(originalSession.user_name ? { user_name: originalSession.user_name } : {}),
     ...(originalSession.selected_greeting_index != null ? { selected_greeting_index: originalSession.selected_greeting_index } : {}),
     ...(originalSession.active_lorebooks ? { active_lorebooks: JSON.parse(JSON.stringify(originalSession.active_lorebooks)) } : {}),
+    ...(originalSession.active_knowledge_skills ? { active_knowledge_skills: [...originalSession.active_knowledge_skills] } : {}),
     messages: clonedMessages,
     ai_comments: clonedAiComments,
     ledger_last_msg_id: clonedMessages.length > 0 ? clonedMessages[clonedMessages.length - 1].id : null,
@@ -7216,12 +7921,13 @@ Do not include any Markdown formatting like \`\`\`json or any other text. Return
     });
 
     const isGlm53 = settings.selected_model_type === 'glm53';
+    const isGlimmer15 = settings.selected_model_type === 'glimmer15';
     const response = await api.chatCompletion(messages, {
       max_tokens: 1024,
       temperature: 0.7,
       signal: signal,
       priority: 'background',
-      reasoning_effort: isGlm53 ? (settings.global_tools_reasoning_effort || 'max') : 'none',
+      reasoning_effort: (isGlm53 || isGlimmer15) ? (settings.global_tools_reasoning_effort || (isGlimmer15 ? 'xhigh' : 'max')) : 'none',
       isTool: true
     });
 
@@ -7557,7 +8263,20 @@ export function openAiCommentsSidebar() {
   const sidebar = document.getElementById('ai-comments-sidebar');
   if (!sidebar) return;
 
-  document.body.classList.add('ai-sidebar-open');
+  const alreadyOpen = document.body.classList.contains('ai-sidebar-open');
+  const applyOpen = () => {
+    document.body.classList.remove('genai-sidebar-open');
+    const genaiSidebar = document.getElementById('genai-sidebar');
+    if (genaiSidebar) genaiSidebar.classList.add('hidden');
+    sidebar.classList.remove('hidden');
+    document.body.classList.add('ai-sidebar-open');
+  };
+
+  if (alreadyOpen) {
+    applyOpen();
+  } else {
+    animateLayoutTransition(applyOpen, { targets: 'main' });
+  }
 
   setTimeout(() => {
     renderAiCommentsHistory();
@@ -7565,7 +8284,10 @@ export function openAiCommentsSidebar() {
 }
 
 export function closeAiCommentsSidebar() {
-  document.body.classList.remove('ai-sidebar-open');
+  if (!document.body.classList.contains('ai-sidebar-open')) return;
+  animateLayoutTransition(() => {
+    document.body.classList.remove('ai-sidebar-open');
+  }, { targets: 'main' });
 }
 
 function setupRightSidebarToggle() {
@@ -7584,11 +8306,6 @@ function setupRightSidebarToggle() {
         genaiModule.closeGenAIPanel();
         if (headerToggleBtn) headerToggleBtn.title = 'Open GenAI Assistant';
       } else {
-        // Ensure comments are closed
-        document.body.classList.remove('ai-sidebar-open');
-        const commentsSidebar = document.getElementById('ai-comments-sidebar');
-        if (commentsSidebar) commentsSidebar.classList.add('hidden');
-
         genaiModule.openGenAIPanel();
         if (headerToggleBtn) headerToggleBtn.title = 'Close GenAI Assistant';
       }
@@ -7598,11 +8315,6 @@ function setupRightSidebarToggle() {
         closeAiCommentsSidebar();
         if (headerToggleBtn) headerToggleBtn.title = 'Open Comments';
       } else {
-        // Ensure genai is closed
-        document.body.classList.remove('genai-sidebar-open');
-        const genaiSidebar = document.getElementById('genai-sidebar');
-        if (genaiSidebar) genaiSidebar.classList.add('hidden');
-
         openAiCommentsSidebar();
         if (headerToggleBtn) headerToggleBtn.title = 'Close Comments';
       }
@@ -7635,6 +8347,13 @@ function stripJsonBlocks(text, isStreaming = false) {
   if (!text) return '';
   
   let cleaned = text;
+
+  // 0. Remove Gemma 4 <|tool_call|>call:...<tool_call|> blocks (complete or streaming partial)
+  cleaned = cleaned.replace(/<\|tool_call\|?>[\s\S]*?<tool_call\|?>/g, '');
+  if (isStreaming) {
+    const tcIdx = cleaned.indexOf('<|tool_call');
+    if (tcIdx !== -1) cleaned = cleaned.substring(0, tcIdx);
+  }
 
   // 1. Remove complete markdown JSON blocks
   cleaned = cleaned.replace(/```json[\s\S]*?```/g, '');

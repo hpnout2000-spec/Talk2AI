@@ -94,9 +94,13 @@ export function initBookPanel() {
     if (isAlreadyActive) {
       import('./genai-panel.js').then(m => {
         m.openGenAIPanel();
-        document.body.classList.add('genai-fullscreen');
-        const fullscreenBtn = document.getElementById('btn-genai-fullscreen');
-        if (fullscreenBtn) fullscreenBtn.title = 'Collapse from fullscreen';
+        if (m.setGenAIFullscreen) {
+          m.setGenAIFullscreen(true);
+        } else {
+          document.body.classList.add('genai-fullscreen');
+          const fullscreenBtn = document.getElementById('btn-genai-fullscreen');
+          if (fullscreenBtn) fullscreenBtn.title = 'Collapse from fullscreen';
+        }
       });
 
       import('./chat.js').then(m => {

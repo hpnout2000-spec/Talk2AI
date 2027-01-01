@@ -21,7 +21,7 @@ export const appTool = {
   name: 'app',
   label: 'App',
   description: 'Inspect or modify VibeChatting settings and manage background skills. Only list/read/toggle skills when the user explicitly asks about them.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode,
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode,
   actions: {
     get_settings: {
       summary: 'Search or inspect VibeChatting settings keys, types, allowed values, and current values. Pass `query` to filter (e.g. "font", "blur", "safe", "thinking").',
@@ -55,13 +55,23 @@ export const appTool = {
       example: { tool: 'app', action: 'read_skill', filename: 'VibeChatting Guide.txt' }
     },
     toggle_skill: {
-      summary: 'Activate or deactivate a skill for the current GenAI session.',
+      summary: 'Activate or deactivate a skill (file or folder skill) for the current GenAI session.',
       preamble: 'required_short',
       params: {
-        filename: { type: 'string', required: true, description: 'Skill filename or "nhentai" / "gelbooru".' },
+        filename: { type: 'string', required: true, description: 'Skill filename, folder skill name, or "nhentai" / "gelbooru".' },
         active: { type: 'boolean', required: true, description: 'true to activate, false to deactivate.' }
       },
-      example: { tool: 'app', action: 'toggle_skill', filename: 'Rules for RP. Russian.txt', active: true }
+      example: { tool: 'app', action: 'toggle_skill', filename: 'Blue Archive', active: true }
+    },
+    create_folder_skill: {
+      summary: 'Create a new Folder Skill (Knowledge Pack) with an entry SKILL.md overview file, and optionally activate it immediately so you can populate reference files with `knowledge.write`.',
+      preamble: 'required_short',
+      params: {
+        name: { type: 'string', required: true, description: 'Folder skill name (e.g. "Blue Archive").' },
+        content: { type: 'string', description: 'Optional initial SKILL.md overview content.' },
+        activate: { type: 'boolean', description: 'Activate immediately in the current session (default true).' }
+      },
+      example: { tool: 'app', action: 'create_folder_skill', name: 'Blue Archive', activate: true }
     },
     generate_name: {
       summary: 'Generate a random character name via API Ninjas.',
@@ -125,7 +135,13 @@ export const appTool = {
       const list = await skillsStore.getSkills();
       return {
         count: list.length,
-        skills: list.map(s => ({ name: s.name, filename: s.filename, is_default: s.is_default }))
+        skills: list.map(s => ({
+          name: s.name,
+          filename: s.filename,
+          is_default: s.is_default,
+          is_folder: !!s.is_folder,
+          ...(s.is_folder ? { entry_file: s.entry_file || 'SKILL.md', file_count: s.file_count || 0, folders: s.folders || [] } : {})
+        }))
       };
     }
 
@@ -133,13 +149,37 @@ export const appTool = {
       if (!call.filename) return { error: 'Missing "filename" parameter.' };
       const skill = await skillsStore.getSkill(call.filename);
       if (!skill) return { error: `Skill "${call.filename}" not found. Call app.list_skills to see exact filenames.` };
-      return { filename: skill.filename, content: skill.content };
+      return {
+        filename: skill.filename,
+        is_folder: !!skill.is_folder,
+        ...(skill.is_folder ? { entry_file: skill.entry_file || 'SKILL.md', file_count: skill.file_count || 0, folders: skill.folders || [] } : {}),
+        content: skill.content
+      };
     }
 
     if (act === 'toggle_skill') {
       if (!call.filename) return { error: 'Missing "filename" parameter.' };
       if (!ctx.toggleSkill) return { error: 'Skill toggle handler unavailable.' };
       return await ctx.toggleSkill(call.filename, !!call.active);
+    }
+
+    if (act === 'create_folder_skill') {
+      if (!call.name || !String(call.name).trim()) {
+        return { error: 'Missing "name" parameter for create_folder_skill.' };
+      }
+      const created = await skillsStore.createFolderSkill(String(call.name).trim(), call.content || '');
+      let activated = false;
+      if (call.activate !== false && ctx.toggleSkill) {
+        const tRes = await ctx.toggleSkill(created.filename, true);
+        activated = !!tRes?.active;
+      }
+      return {
+        success: true,
+        skill: created.filename,
+        entry_file: created.entry_file || 'SKILL.md',
+        activated,
+        note: 'Folder skill created. You can now add nested reference files using {"tool":"knowledge","action":"write","skill":"' + created.filename + '","path":"...","content":"..."}.'
+      };
     }
 
     if (act === 'generate_name') {
@@ -176,6 +216,7 @@ export const appTool = {
     if (call.action === 'list_skills') return 'Skills · Loading...';
     if (call.action === 'read_skill') return `Skill · Reading ${call.filename || ''}...`;
     if (call.action === 'toggle_skill') return `Skill · Updating ${call.filename || ''}...`;
+    if (call.action === 'create_folder_skill') return `Skill · Creating folder "${call.name || ''}"...`;
     if (call.action === 'generate_name') return 'NameGen · Generating...';
     return 'App · Working...';
   },
@@ -195,6 +236,9 @@ export const appTool = {
     if (call.action === 'toggle_skill') {
       return buildDoneBadgeHtml(result?.active ? `Skill · Activated ${result?.filename}` : `Skill · Deactivated ${result?.filename}`);
     }
+    if (call.action === 'create_folder_skill') {
+      return buildDoneBadgeHtml(`Skill · Created folder "${result?.skill || call.name}"${result?.activated ? ' (Active)' : ''}`);
+    }
     if (call.action === 'generate_name') return buildDoneBadgeHtml(`NameGen · Generated "${result?.generated_name || ''}"`);
     return buildDoneBadgeHtml(`App · ${call.action}`);
   }
@@ -206,7 +250,7 @@ export const imageTool = {
   label: 'Image',
   description: 'Generate images with ComfyUI, edit/composite images with the ImageRed sub-agent, or visually inspect an existing chat image.',
   isEnabled: (ctx) => {
-    if (ctx.isCharacterCreationMode || ctx.isSkillCreatorMode) return false;
+    if (ctx.isCharacterCreationMode) return false;
     const s = ctx.settings || {};
     return !!(s.comfyui_enabled_genai || s.genai_viewimage_enabled);
   },
@@ -370,7 +414,7 @@ export const webTool = {
   name: 'web',
   label: 'Web',
   description: 'Search the live internet for up-to-date information or fetch and read a specific webpage.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode && (ctx.activeSkills || []).includes('Internet Browser.json'),
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode && (ctx.activeSkills || []).includes('Internet Browser.json'),
   actions: {
     search: {
       summary: 'Search the web for current events, facts, news, weather, or documentation.',
@@ -451,7 +495,7 @@ export const gelbooruTool = {
   name: 'gelbooru',
   label: 'Gelbooru',
   description: 'Search and browse Gelbooru posts, images, tags, and comments. Never fake results or expose API keys/raw external URLs.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode && (ctx.activeSkills || []).includes('gelbooru'),
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode && (ctx.activeSkills || []).includes('gelbooru'),
   actions: {
     search: {
       summary: 'Search posts by space-separated booru tags (translate user queries to English booru tags like "cat_ears").',
@@ -537,7 +581,7 @@ export const nhentaiTool = {
   name: 'nhentai',
   label: 'nhentai',
   description: 'Search and browse nhentai galleries, covers, pages, tags, popular/random/related works. Never write raw markdown image URLs — use `cover` or `page` actions.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode && (ctx.activeSkills || []).includes('nhentai'),
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode && (ctx.activeSkills || []).includes('nhentai'),
   actions: {
     search: {
       summary: 'Search galleries by query or tag.',
@@ -724,68 +768,173 @@ export const creatorTool = {
   }
 };
 
-// ─── 7. SKILL EDITOR (ONLY in Skill Creator Mode!) ──────────────────
+// ─── 7. SKILL EDITOR (Active whenever Skill Studio is open) ─────────
 export const skillEditorTool = {
   name: 'skill_editor',
-  label: 'Skill Editor',
-  description: 'Edit lines, add lines, or rename the active custom skill document.',
+  label: 'Skill Studio',
+  description: 'Draft, rewrite, surgically edit, delete lines, or rename the custom skill currently open in Skill Studio.',
   isEnabled: (ctx) => !!ctx.isSkillCreatorMode,
   actions: {
-    edit_line: {
-      summary: 'Replace a specific numbered line in the skill document.',
+    set_document: {
+      summary: 'Write or replace the entire skill document in one atomic call (ideal for drafting a new skill, distilling from chat, or major restructuring).',
       preamble: 'monolithic',
       params: {
-        line: { type: 'number', required: true },
-        text: { type: 'string', required: true }
+        content: { type: 'string', required: true, description: 'Full multi-line skill content (newline-separated text/Markdown, or valid JSON string for format="json").' },
+        name: { type: 'string', description: 'Optional skill title (without file extension).' },
+        format: { type: 'string', enum: ['txt', 'json'], description: 'Optional file format ("txt" or "json").' }
+      },
+      example: { tool: 'skill_editor', action: 'set_document', name: 'Pacing & Tone Rules', format: 'txt', content: '# Pacing & Tone Rules\n\n## Core Directives\n- Keep scenes grounded and sensory.\n- Never rush emotional beats.' }
+    },
+    replace_range: {
+      summary: 'Replace a contiguous inclusive range of 1-based lines (`start_line`..`end_line`) with new lines (can expand, shrink, or rewrite a section).',
+      preamble: 'monolithic',
+      params: {
+        start_line: { type: 'number', required: true, description: '1-based first line to replace.' },
+        end_line: { type: 'number', required: true, description: '1-based last line to replace (inclusive).' },
+        lines: { type: 'array', items: { type: 'string' }, required: true, description: 'Replacement lines.' }
+      },
+      example: { tool: 'skill_editor', action: 'replace_range', start_line: 4, end_line: 7, lines: ['## Style', '- Use crisp active verbs.', '- Avoid filler metaphors.'] }
+    },
+    edit_line: {
+      summary: 'Replace a single numbered line (1-based) in the skill document.',
+      preamble: 'monolithic',
+      params: {
+        line: { type: 'number', required: true, description: '1-based line number.' },
+        text: { type: 'string', required: true, description: 'New content for this line.' }
       },
       example: { tool: 'skill_editor', action: 'edit_line', line: 3, text: '- Always keep descriptions vivid and concise.' }
     },
     add_lines: {
-      summary: 'Insert new lines after a line number (0 = beginning).',
+      summary: 'Insert new lines after a 1-based line number (`0` inserts at the very start; `-1` appends to the end).',
       preamble: 'monolithic',
       params: {
-        after: { type: 'number', required: true },
-        lines: { type: 'array', items: { type: 'string' }, required: true }
+        after: { type: 'number', required: true, description: 'Line number to insert after (0 = top, -1 = end).' },
+        lines: { type: 'array', items: { type: 'string' }, required: true, description: 'Lines to insert.' }
       },
-      example: { tool: 'skill_editor', action: 'add_lines', after: 2, lines: ['New rule 1', 'New rule 2'] }
+      example: { tool: 'skill_editor', action: 'add_lines', after: 2, lines: ['- Rule 1', '- Rule 2'] }
+    },
+    delete_lines: {
+      summary: 'Delete a single line or an inclusive range of 1-based lines (`start_line`..`end_line`).',
+      preamble: 'monolithic',
+      params: {
+        start_line: { type: 'number', required: true, description: '1-based first line to remove.' },
+        end_line: { type: 'number', description: 'Optional 1-based last line to remove (defaults to start_line).' }
+      },
+      example: { tool: 'skill_editor', action: 'delete_lines', start_line: 5, end_line: 6 }
     },
     set_name: {
-      summary: 'Set or rename the skill document title.',
+      summary: 'Set or rename the skill document title (and optionally switch format between txt and json).',
       preamble: 'monolithic',
       params: {
-        name: { type: 'string', required: true }
+        name: { type: 'string', required: true, description: 'New skill name (without extension).' },
+        format: { type: 'string', enum: ['txt', 'json'], description: 'Optional format ("txt" or "json").' }
       },
       example: { tool: 'skill_editor', action: 'set_name', name: 'RP Combat Rules' }
     }
   },
 
   async execute(call, ctx = {}) {
-    if (!ctx.isSkillCreatorMode) return { error: 'Not in Skill Creator mode.' };
+    if (!ctx.isSkillCreatorMode) return { error: 'Skill Studio is not open right now.' };
+
+    if (call.action === 'set_document') {
+      const content = typeof call.content === 'string'
+        ? call.content
+        : (Array.isArray(call.lines) ? call.lines.join('\n') : '');
+      if (!content.trim()) return { error: 'Missing non-empty "content" for set_document.' };
+      if (!window.aiSetSkillDocument) return { error: 'Skill Studio handler unavailable.' };
+      const res = window.aiSetSkillDocument(content, call.name || null, call.format || null);
+      ctx.saveHistory?.({ defer: true });
+      return { success: true, ...res };
+    }
+
+    if (call.action === 'replace_range') {
+      const startLine = parseInt(call.start_line ?? call.start ?? call.from, 10);
+      const endLine = parseInt(call.end_line ?? call.end ?? call.to ?? startLine, 10);
+      const lines = Array.isArray(call.lines)
+        ? call.lines
+        : (typeof call.text === 'string' ? call.text.split(/\r?\n/) : null);
+      if (!Number.isFinite(startLine) || startLine < 1) return { error: 'Invalid "start_line" (must be >= 1).' };
+      if (!Array.isArray(lines)) return { error: 'Missing "lines" array for replace_range.' };
+      if (!window.aiReplaceSkillRange) return { error: 'Skill Studio handler unavailable.' };
+      const res = window.aiReplaceSkillRange(startLine, endLine, lines);
+      if (res?.error) return res;
+      ctx.saveHistory?.({ defer: true });
+      return { success: true, ...res };
+    }
+
     if (call.action === 'edit_line') {
       const lineNum = parseInt(call.line, 10);
-      if (window.aiEditSkillLine) window.aiEditSkillLine(lineNum, call.text || '');
-      return { success: true, info: `Updated line ${lineNum}.` };
+      if (!Number.isFinite(lineNum) || lineNum < 1) return { error: 'Invalid "line" number (1-based).' };
+      const res = window.aiEditSkillLine ? window.aiEditSkillLine(lineNum, call.text ?? '') : { error: 'Skill Studio handler unavailable.' };
+      if (res?.error) return res;
+      ctx.saveHistory?.({ defer: true });
+      return { success: true, info: `Updated line ${lineNum}.`, ...(res || {}) };
     }
+
     if (call.action === 'add_lines') {
-      const after = parseInt(call.after, 10) || 0;
-      const lines = Array.isArray(call.lines) ? call.lines : (call.text ? [call.text] : []);
+      const afterRaw = call.after !== undefined ? parseInt(call.after, 10) : -1;
+      const lines = Array.isArray(call.lines) ? call.lines : (typeof call.text === 'string' ? call.text.split(/\r?\n/) : []);
       if (lines.length === 0) return { error: 'No lines provided.' };
-      if (window.aiAddSkillLines) window.aiAddSkillLines(after, lines);
-      return { success: true, info: `Added ${lines.length} line(s) after line ${after}.` };
+      const res = window.aiAddSkillLines ? window.aiAddSkillLines(afterRaw, lines) : { error: 'Skill Studio handler unavailable.' };
+      if (res?.error) return res;
+      ctx.saveHistory?.({ defer: true });
+      return { success: true, info: `Added ${lines.length} line(s).`, ...(res || {}) };
     }
+
+    if (call.action === 'delete_lines') {
+      const startLine = parseInt(call.start_line ?? call.line ?? call.start, 10);
+      const endLine = parseInt(call.end_line ?? call.end ?? startLine, 10);
+      if (!Number.isFinite(startLine) || startLine < 1) return { error: 'Invalid "start_line" (must be >= 1).' };
+      if (!window.aiDeleteSkillLines) return { error: 'Skill Studio handler unavailable.' };
+      const res = window.aiDeleteSkillLines(startLine, endLine);
+      if (res?.error) return res;
+      ctx.saveHistory?.({ defer: true });
+      return { success: true, ...res };
+    }
+
     if (call.action === 'set_name') {
-      const skillName = call.name || '';
-      if (window.aiSetSkillName) window.aiSetSkillName(skillName);
+      const skillName = String(call.name || '').trim();
+      if (!skillName) return { error: 'Missing "name" parameter.' };
+      if (window.aiSetSkillName) window.aiSetSkillName(skillName, call.format || null);
+      ctx.saveHistory?.({ defer: true });
       return { success: true, info: `Skill name set to "${skillName}".` };
     }
-    return { error: `Unknown skill_editor action "${call.action}".` };
+
+    return { error: `Unknown skill_editor action "${call.action}". Valid: set_document, replace_range, edit_line, add_lines, delete_lines, set_name.` };
+  },
+
+  formatWorking(call) {
+    if (call.action === 'set_document') return 'Skill Studio · Drafting skill...';
+    if (call.action === 'replace_range') return `Skill Studio · Rewriting lines ${call.start_line || '?'}–${call.end_line || '?'}...`;
+    if (call.action === 'edit_line') return `Skill Studio · Editing line ${call.line || '?'}...`;
+    if (call.action === 'add_lines') return 'Skill Studio · Inserting lines...';
+    if (call.action === 'delete_lines') return `Skill Studio · Removing lines...`;
+    if (call.action === 'set_name') return `Skill Studio · Renaming...`;
+    return 'Skill Studio · Updating...';
   },
 
   formatBadge(call, result) {
-    if (call.action === 'edit_line') return buildDoneBadgeHtml(`Skill Editor · Edited line ${call.line}`);
-    if (call.action === 'add_lines') return buildDoneBadgeHtml(`Skill Editor · Added lines after ${call.after || 0}`);
-    if (call.action === 'set_name') return buildDoneBadgeHtml(`Skill Editor · Renamed to "${call.name || ''}"`);
-    return buildDoneBadgeHtml(result?.info || 'Skill Editor · Done');
+    if (call.action === 'set_document') {
+      const count = result?.total_lines || (typeof call.content === 'string' ? call.content.split(/\r?\n/).length : 0);
+      const namePart = call.name ? `"${call.name}" · ` : '';
+      return buildDoneBadgeHtml(`Skill Studio · Drafted ${namePart}${count} lines`);
+    }
+    if (call.action === 'replace_range') {
+      return buildDoneBadgeHtml(`Skill Studio · Updated lines ${call.start_line}–${call.end_line}`);
+    }
+    if (call.action === 'edit_line') return buildDoneBadgeHtml(`Skill Studio · Edited line ${call.line}`);
+    if (call.action === 'add_lines') {
+      const count = Array.isArray(call.lines) ? call.lines.length : 1;
+      const where = call.after === 0 ? 'at top' : (call.after === -1 || call.after === undefined ? 'at end' : `after line ${call.after}`);
+      return buildDoneBadgeHtml(`Skill Studio · Added ${count} line${count === 1 ? '' : 's'} ${where}`);
+    }
+    if (call.action === 'delete_lines') {
+      const s = call.start_line ?? call.line;
+      const e = call.end_line ?? s;
+      return buildDoneBadgeHtml(s === e ? `Skill Studio · Removed line ${s}` : `Skill Studio · Removed lines ${s}–${e}`);
+    }
+    if (call.action === 'set_name') return buildDoneBadgeHtml(`Skill Studio · Renamed to "${call.name || ''}"`);
+    return buildDoneBadgeHtml(result?.info || 'Skill Studio · Updated');
   }
 };
 

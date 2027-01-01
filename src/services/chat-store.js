@@ -216,6 +216,7 @@ export const chatStore = {
       original_text: msg.original_text ?? null,
       finish_reason: msg.finish_reason ?? null,
       options: Array.isArray(msg.options) ? [...msg.options] : null,
+      ...(Array.isArray(msg.knowledge_tools) && msg.knowledge_tools.length > 0 ? { knowledge_tools: [...msg.knowledge_tools] } : {}),
       timestamp: msg.timestamp || new Date().toISOString(),
     };
   },

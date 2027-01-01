@@ -221,7 +221,7 @@ export const lorebookTool = {
   name: 'lorebook',
   label: 'Lorebook',
   description: 'Full control over Lorebooks (World Info): list, inspect whole books, search, create books (empty or pre-populated with entries), edit book metadata, delete books, create single or batch entries with all trigger/timing/grouping fields, surgically edit entries, delete entries, toggle active lorebooks for the current chat, and view/update global activation settings.',
-  isEnabled: (ctx) => !ctx.isCharacterCreationMode && !ctx.isSkillCreatorMode,
+  isEnabled: (ctx) => !ctx.isCharacterCreationMode,
   actions: {
     list: {
       summary: 'List all lorebooks with entry counts, favorite status, and whether each is active in the current chat.',

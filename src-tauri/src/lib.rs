@@ -1698,7 +1698,7 @@ fn delete_group_sessions(group_id: String) -> Result<(), String> {
     Ok(())
 }
 
-// ─── Skills Commands ────────────────────────────────────────────────
+// ─── Skills & Knowledge Folder Commands ──────────────────────────────
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SkillInfo {
@@ -1706,6 +1706,415 @@ pub struct SkillInfo {
     pub filename: String,
     pub is_default: bool,
     pub content: String,
+    #[serde(default)]
+    pub is_folder: bool,
+    #[serde(default)]
+    pub entry_file: Option<String>,
+    #[serde(default)]
+    pub file_count: usize,
+    #[serde(default)]
+    pub folders: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SkillHeading {
+    pub level: usize,
+    pub title: String,
+    pub line: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SkillFileSummary {
+    pub path: String,
+    pub size: u64,
+    pub lines: usize,
+    pub title: Option<String>,
+    pub aliases: Vec<String>,
+    pub is_entry: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SkillSearchSnippet {
+    pub line: usize,
+    pub section: Option<String>,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SkillSearchMatch {
+    pub path: String,
+    pub score: f64,
+    pub title: Option<String>,
+    pub aliases: Vec<String>,
+    pub matched_terms: Vec<String>,
+    pub snippets: Vec<SkillSearchSnippet>,
+}
+
+fn is_default_skill_name(name: &str) -> bool {
+    matches!(
+        name,
+        "VibeChatting Guide.txt"
+            | "GenAI Features.json"
+            | "Internet Browser.json"
+            | "App Settings.json"
+    )
+}
+
+fn is_allowed_skill_text_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "md" | "txt" | "json" | "yaml" | "yml"
+    )
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let truncated: String = s.chars().take(max_chars).collect();
+    format!("{}...", truncated.trim_end())
+}
+
+fn validate_skill_dir_name(skill_dir: &str) -> Result<String, String> {
+    let trimmed = skill_dir.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.starts_with('.')
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains(':')
+        || trimmed.contains('\0')
+        || trimmed.contains("..")
+    {
+        return Err(format!("Invalid skill folder name: \"{}\"", skill_dir));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn resolve_skill_dir(skill_dir: &str) -> Result<PathBuf, String> {
+    let clean = validate_skill_dir_name(skill_dir)?;
+    let path = get_app_dir().join("skills").join(&clean);
+    if !path.exists() || !path.is_dir() {
+        return Err(format!("Folder skill \"{}\" not found.", clean));
+    }
+    Ok(path)
+}
+
+fn resolve_skill_rel_path(
+    base_dir: &std::path::Path,
+    rel_path: &str,
+    require_text_ext: bool,
+) -> Result<(PathBuf, String), String> {
+    let normalized_input = rel_path.trim().replace('\\', "/");
+    let mut parts: Vec<String> = Vec::new();
+    for seg in normalized_input.split('/') {
+        let s = seg.trim();
+        if s.is_empty() {
+            continue;
+        }
+        if s == "." || s == ".." || s.starts_with('.') || s.contains(':') || s.contains('\0') {
+            return Err(format!("Invalid relative path segment in \"{}\"", rel_path));
+        }
+        parts.push(s.to_string());
+    }
+    if parts.is_empty() {
+        return Err("Relative file path cannot be empty.".to_string());
+    }
+
+    let mut full = base_dir.to_path_buf();
+    for p in &parts {
+        full.push(p);
+    }
+
+    if require_text_ext {
+        let ext = full.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if !is_allowed_skill_text_ext(ext) {
+            return Err(format!(
+                "Unsupported file extension in \"{}\". Allowed: .md, .txt, .json, .yaml, .yml",
+                rel_path
+            ));
+        }
+    }
+
+    Ok((full, parts.join("/")))
+}
+
+fn find_folder_entry_file(dir: &std::path::Path) -> Option<PathBuf> {
+    let folder_name = dir.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let candidates = [
+        "SKILL.md".to_string(),
+        "skill.md".to_string(),
+        "index.md".to_string(),
+        "INDEX.md".to_string(),
+        "_index.md".to_string(),
+        "index.txt".to_string(),
+        "README.md".to_string(),
+        "readme.md".to_string(),
+        format!("{}.md", folder_name),
+        format!("{}.txt", folder_name),
+    ];
+    for c in &candidates {
+        let p = dir.join(c);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn walk_skill_text_files(
+    root: &std::path::Path,
+    current: &std::path::Path,
+    out: &mut Vec<(String, PathBuf)>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let mut entries: Vec<_> = match fs::read_dir(current) {
+        Ok(rd) => rd.flatten().collect(),
+        Err(_) => return,
+    };
+    entries.sort_by_key(|e| e.file_name().to_string_lossy().to_lowercase());
+
+    for entry in entries {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            walk_skill_text_files(root, &path, out, limit);
+        } else if path.is_file() {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if is_allowed_skill_text_ext(ext) {
+                if let Ok(rel) = path.strip_prefix(root) {
+                    let rel_str = rel
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().to_string())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    out.push((rel_str, path));
+                }
+            }
+        }
+    }
+}
+
+fn extract_frontmatter_and_meta(content: &str) -> (Option<String>, Vec<String>, Vec<String>) {
+    let mut title: Option<String> = None;
+    let mut aliases: Vec<String> = Vec::new();
+    let mut meta_values: Vec<String> = Vec::new();
+
+    let lines: Vec<&str> = content.lines().collect();
+    let mut body_start = 0usize;
+
+    if lines.first().map(|l| l.trim()) == Some("---") {
+        let mut end_idx = None;
+        for (i, line) in lines.iter().enumerate().skip(1) {
+            let t = line.trim();
+            if t == "---" || t == "..." {
+                end_idx = Some(i);
+                break;
+            }
+        }
+        if let Some(end) = end_idx {
+            body_start = end + 1;
+            let mut in_list_key: Option<String> = None;
+            for line in &lines[1..end] {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                if trimmed.starts_with("- ") {
+                    let item = trimmed
+                        .trim_start_matches("- ")
+                        .trim()
+                        .trim_matches('"')
+                        .trim_matches('\'')
+                        .trim();
+                    if !item.is_empty() {
+                        if matches!(in_list_key.as_deref(), Some("aliases") | Some("alias")) {
+                            aliases.push(item.to_string());
+                        } else {
+                            meta_values.push(item.to_string());
+                        }
+                    }
+                    continue;
+                }
+                if let Some((k_raw, v_raw)) = trimmed.split_once(':') {
+                    let key = k_raw.trim().to_lowercase();
+                    let val = v_raw.trim();
+                    if val.is_empty() {
+                        in_list_key = Some(key);
+                        continue;
+                    }
+                    in_list_key = None;
+                    let parse_inline_list = |raw: &str| -> Vec<String> {
+                        let inner = raw.trim().trim_start_matches('[').trim_end_matches(']');
+                        inner
+                            .split(',')
+                            .map(|s| s.trim().trim_matches('"').trim_matches('\'').trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect()
+                    };
+                    if key == "name" || key == "title" {
+                        let clean = val.trim_matches('"').trim_matches('\'').trim().to_string();
+                        if !clean.is_empty() {
+                            title = Some(clean);
+                        }
+                    } else if key == "aliases" || key == "alias" {
+                        if val.starts_with('[') && val.ends_with(']') {
+                            aliases.extend(parse_inline_list(val));
+                        } else {
+                            aliases.extend(parse_inline_list(val));
+                        }
+                    } else if val.starts_with('[') && val.ends_with(']') {
+                        meta_values.extend(parse_inline_list(val));
+                    } else {
+                        let clean = val.trim_matches('"').trim_matches('\'').trim().to_string();
+                        if !clean.is_empty() {
+                            meta_values.push(clean);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if title.is_none() {
+        for line in lines.iter().skip(body_start).take(30) {
+            let trimmed = line.trim();
+            if let Some(h) = trimmed.strip_prefix("# ") {
+                let clean = h.trim();
+                if !clean.is_empty() {
+                    title = Some(clean.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    (title, aliases, meta_values)
+}
+
+fn extract_markdown_headings(content: &str) -> Vec<SkillHeading> {
+    let mut headings = Vec::new();
+    let mut in_fence = false;
+    for (idx, line) in content.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            let level = trimmed.chars().take_while(|&c| c == '#').count();
+            if level >= 1 && level <= 6 {
+                let rest = &trimmed[level..];
+                if rest.starts_with(' ') || rest.starts_with('\t') {
+                    let title = rest.trim().trim_end_matches('#').trim().to_string();
+                    if !title.is_empty() {
+                        headings.push(SkillHeading {
+                            level,
+                            title,
+                            line: idx + 1,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    headings
+}
+
+fn find_section_line_range(lines: &[&str], section_query: &str) -> Option<(usize, usize)> {
+    let q_lower = section_query.trim().to_lowercase();
+    if q_lower.is_empty() {
+        return None;
+    }
+    let content = lines.join("\n");
+    let headings = extract_markdown_headings(&content);
+    let matched_idx = headings
+        .iter()
+        .position(|h| h.title.to_lowercase() == q_lower)
+        .or_else(|| {
+            headings
+                .iter()
+                .position(|h| h.title.to_lowercase().contains(&q_lower))
+        })?;
+
+    let matched = &headings[matched_idx];
+    let start_line = matched.line; // 1-based
+    let mut end_line = lines.len();
+    for next in headings.iter().skip(matched_idx + 1) {
+        if next.level <= matched.level {
+            end_line = next.line.saturating_sub(1);
+            break;
+        }
+    }
+    Some((start_line, end_line.max(start_line)))
+}
+
+fn build_folder_skill_info(dir: &std::path::Path) -> SkillInfo {
+    let folder_name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled")
+        .to_string();
+    let entry_path = find_folder_entry_file(dir);
+    let entry_file_name = entry_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_string())
+        .or_else(|| Some("SKILL.md".to_string()));
+    let content = entry_path
+        .as_ref()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_default();
+
+    let mut all_files = Vec::new();
+    walk_skill_text_files(dir, dir, &mut all_files, 5000);
+    let entry_lower = entry_file_name
+        .as_deref()
+        .unwrap_or("SKILL.md")
+        .to_lowercase();
+    let file_count = all_files
+        .iter()
+        .filter(|(rel, _)| rel.to_lowercase() != entry_lower)
+        .count();
+
+    let mut folders = Vec::new();
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let n = e.file_name().to_string_lossy().to_string();
+                if !n.starts_with('.') {
+                    folders.push(n);
+                }
+            }
+        }
+    }
+    folders.sort_by_key(|s| s.to_lowercase());
+
+    SkillInfo {
+        name: folder_name.clone(),
+        filename: folder_name,
+        is_default: false,
+        content,
+        is_folder: true,
+        entry_file: entry_file_name,
+        file_count,
+        folders,
+    }
 }
 
 fn ensure_default_skills() {
@@ -1771,12 +2180,21 @@ fn load_skills() -> Result<String, String> {
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file() {
+            let raw_name = entry.file_name().to_string_lossy().to_string();
+            if raw_name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                skills.push(build_folder_skill_info(&path));
+            } else if path.is_file() {
                 let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-                if ext == "txt" || ext == "json" {
+                if ext.eq_ignore_ascii_case("txt")
+                    || ext.eq_ignore_ascii_case("json")
+                    || ext.eq_ignore_ascii_case("md")
+                {
                     let filename = path.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
                     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
-                    let is_default = filename == "VibeChatting Guide.txt" || filename == "GenAI Features.json" || filename == "Internet Browser.json" || filename == "App Settings.json";
+                    let is_default = is_default_skill_name(&filename);
                     
                     if let Ok(content) = fs::read_to_string(&path) {
                         skills.push(SkillInfo {
@@ -1784,12 +2202,23 @@ fn load_skills() -> Result<String, String> {
                             filename,
                             is_default,
                             content,
+                            is_folder: false,
+                            entry_file: None,
+                            file_count: 0,
+                            folders: Vec::new(),
                         });
                     }
                 }
             }
         }
     }
+
+    skills.sort_by(|a, b| {
+        b.is_folder
+            .cmp(&a.is_folder)
+            .then_with(|| a.is_default.cmp(&b.is_default))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     
     serde_json::to_string(&skills).map_err(|e| e.to_string())
 }
@@ -1799,35 +2228,721 @@ fn save_skill(filename: String, content: String) -> Result<(), String> {
     let dir = get_app_dir().join("skills");
     ensure_dir(&dir);
     
-    let is_default = filename == "VibeChatting Guide.txt" || filename == "GenAI Features.json" || filename == "Internet Browser.json" || filename == "App Settings.json";
-    if is_default {
+    if is_default_skill_name(&filename) {
         return Err("Cannot overwrite default skills".to_string());
     }
     
-    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+    if filename.contains('/') || filename.contains('\\') || filename.contains("..") || filename.trim().is_empty() {
         return Err("Invalid filename".to_string());
     }
     
     let path = dir.join(&filename);
-    fs::write(&path, content).map_err(|e| e.to_string())?;
+    if path.is_dir() {
+        let entry_path = find_folder_entry_file(&path).unwrap_or_else(|| path.join("SKILL.md"));
+        fs::write(&entry_path, content).map_err(|e| e.to_string())?;
+    } else {
+        fs::write(&path, content).map_err(|e| e.to_string())?;
+    }
     bump_host_revision();
     Ok(())
 }
 
 #[tauri::command]
 fn delete_skill(filename: String) -> Result<(), String> {
-    let is_default = filename == "VibeChatting Guide.txt" || filename == "GenAI Features.json" || filename == "Internet Browser.json" || filename == "App Settings.json";
-    if is_default {
+    if is_default_skill_name(&filename) {
         return Err("Cannot delete default skills".to_string());
+    }
+    if filename.contains('/') || filename.contains('\\') || filename.contains("..") || filename.trim().is_empty() {
+        return Err("Invalid filename".to_string());
     }
     
     let dir = get_app_dir().join("skills");
     let path = dir.join(&filename);
-    if path.exists() {
+    if path.is_dir() {
+        fs::remove_dir_all(&path).map_err(|e| e.to_string())?;
+    } else if path.exists() {
         fs::remove_file(&path).map_err(|e| e.to_string())?;
     }
     bump_host_revision();
     Ok(())
+}
+
+#[tauri::command]
+fn create_folder_skill(name: String, content: Option<String>) -> Result<String, String> {
+    let clean = validate_skill_dir_name(&name)?;
+    if is_default_skill_name(&clean) {
+        return Err("Cannot use a reserved built-in skill name.".to_string());
+    }
+    let dir = get_app_dir().join("skills").join(&clean);
+    ensure_dir(&dir);
+    let entry_path = find_folder_entry_file(&dir).unwrap_or_else(|| dir.join("SKILL.md"));
+    let has_custom_content = content.as_ref().map_or(false, |c| !c.trim().is_empty());
+    let body = match content {
+        Some(c) if !c.trim().is_empty() => c,
+        _ => format!(
+            "# {}\n\n## Overview\nAdd the core overview and rules here. Keep this main file compact — store detailed entries as separate `.md` files in subfolders inside this skill folder.\n\n## Index\n- Organize detailed notes in subfolders (for example: `characters/`, `factions/`, `events/`).\n\n## Retrieval Instructions\nWhen the user mentions a specific character, faction, term, or event from this topic, call `knowledge.search` (with both localized and English aliases if relevant) and `knowledge.read` to fetch accurate details before answering.\n",
+            clean
+        ),
+    };
+    if !entry_path.exists() || has_custom_content {
+        fs::write(&entry_path, body).map_err(|e| e.to_string())?;
+    }
+    bump_host_revision();
+    let info = build_folder_skill_info(&dir);
+    serde_json::to_string(&info).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_skill_subfolder(skill_dir: String) -> Result<(), String> {
+    let dir = resolve_skill_dir(&skill_dir)?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_skill_files(skill_dir: String, subpath: Option<String>) -> Result<String, String> {
+    let base_dir = resolve_skill_dir(&skill_dir)?;
+    let scan_root = match subpath.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sub) => {
+            let (p, _) = resolve_skill_rel_path(&base_dir, sub, false)?;
+            if !p.exists() || !p.is_dir() {
+                return Err(format!("Subfolder \"{}\" not found in skill \"{}\".", sub, skill_dir));
+            }
+            p
+        }
+        None => base_dir.clone(),
+    };
+
+    let entry_name = find_folder_entry_file(&base_dir)
+        .and_then(|p| p.file_name().map(|s| s.to_string_lossy().to_lowercase()))
+        .unwrap_or_else(|| "skill.md".to_string());
+
+    let mut folders: Vec<String> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&scan_root) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let n = e.file_name().to_string_lossy().to_string();
+            if p.is_dir() && !n.starts_with('.') {
+                folders.push(n);
+            }
+        }
+    }
+    folders.sort_by_key(|s| s.to_lowercase());
+
+    let max_files = 400usize;
+    let mut raw_files: Vec<(String, PathBuf)> = Vec::new();
+    walk_skill_text_files(&base_dir, &scan_root, &mut raw_files, max_files + 1);
+    let truncated = raw_files.len() > max_files;
+    if truncated {
+        raw_files.truncate(max_files);
+    }
+
+    let mut files = Vec::with_capacity(raw_files.len());
+    for (rel_path, abs_path) in raw_files {
+        let size = fs::metadata(&abs_path).map(|m| m.len()).unwrap_or(0);
+        let content = fs::read_to_string(&abs_path).unwrap_or_default();
+        let line_count = content.lines().count();
+        let (title, aliases, _) = extract_frontmatter_and_meta(&content);
+        let is_entry = rel_path.to_lowercase() == entry_name;
+        files.push(SkillFileSummary {
+            path: rel_path,
+            size,
+            lines: line_count,
+            title,
+            aliases,
+            is_entry,
+        });
+    }
+
+    let payload = serde_json::json!({
+        "skill": skill_dir,
+        "subpath": subpath.unwrap_or_default(),
+        "total_files": files.len(),
+        "truncated": truncated,
+        "folders": folders,
+        "files": files
+    });
+    serde_json::to_string(&payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn search_skill_files(
+    skill_dir: String,
+    queries: Vec<String>,
+    subpath: Option<String>,
+    max_results: Option<usize>,
+) -> Result<String, String> {
+    let base_dir = resolve_skill_dir(&skill_dir)?;
+    let scan_root = match subpath.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sub) => {
+            let (p, _) = resolve_skill_rel_path(&base_dir, sub, false)?;
+            if !p.exists() || !p.is_dir() {
+                return Err(format!("Subfolder \"{}\" not found in skill \"{}\".", sub, skill_dir));
+            }
+            p
+        }
+        None => base_dir.clone(),
+    };
+
+    // Build deduplicated phrases & individual tokens (Unicode lowercase)
+    let mut phrases: Vec<String> = Vec::new();
+    let mut terms: Vec<String> = Vec::new();
+    for q in &queries {
+        let clean = q.trim().to_lowercase();
+        if clean.is_empty() {
+            continue;
+        }
+        if !phrases.contains(&clean) {
+            phrases.push(clean.clone());
+        }
+        for tok in clean.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-') {
+            let t = tok.trim();
+            if t.chars().count() >= 2 && !terms.iter().any(|x| x == t) {
+                terms.push(t.to_string());
+            }
+        }
+    }
+    if phrases.is_empty() && terms.is_empty() {
+        return Err("Search query cannot be empty.".to_string());
+    }
+
+    let mut raw_files: Vec<(String, PathBuf)> = Vec::new();
+    walk_skill_text_files(&base_dir, &scan_root, &mut raw_files, 4000);
+    let total_files_searched = raw_files.len();
+
+    let mut matches: Vec<SkillSearchMatch> = Vec::new();
+
+    for (rel_path, abs_path) in raw_files {
+        let content = match fs::read_to_string(&abs_path) {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let (title, aliases, meta_values) = extract_frontmatter_and_meta(&content);
+        let headings = extract_markdown_headings(&content);
+
+        let path_lower = rel_path.to_lowercase();
+        let stem_lower = abs_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let title_lower = title.as_deref().unwrap_or("").to_lowercase();
+        let aliases_lower: Vec<String> = aliases.iter().map(|a| a.to_lowercase()).collect();
+        let meta_joined = meta_values.join(" ").to_lowercase();
+        let body_lower = content.to_lowercase();
+
+        let mut score = 0.0f64;
+        let mut matched_terms: Vec<String> = Vec::new();
+        let mut mark_term = |t: &str| {
+            if !matched_terms.iter().any(|x| x == t) {
+                matched_terms.push(t.to_string());
+            }
+        };
+
+        // 1. Phrase matching (high precision)
+        for p in &phrases {
+            if stem_lower == *p {
+                score += 45.0;
+                mark_term(p);
+            } else if stem_lower.contains(p) || path_lower.contains(p) {
+                score += 24.0;
+                mark_term(p);
+            }
+
+            if !title_lower.is_empty() {
+                if title_lower == *p {
+                    score += 36.0;
+                    mark_term(p);
+                } else if title_lower.contains(p) {
+                    score += 20.0;
+                    mark_term(p);
+                }
+            }
+
+            for a in &aliases_lower {
+                if a == p {
+                    score += 36.0;
+                    mark_term(p);
+                    break;
+                } else if a.contains(p) {
+                    score += 18.0;
+                    mark_term(p);
+                    break;
+                }
+            }
+
+            if !meta_joined.is_empty() && meta_joined.contains(p) {
+                score += 14.0;
+                mark_term(p);
+            }
+
+            let phrase_hits = body_lower.matches(p).count();
+            if phrase_hits > 0 {
+                let tf = phrase_hits as f64;
+                score += (tf / (tf + 1.5)) * 18.0;
+                mark_term(p);
+            }
+        }
+
+        // 2. Token matching (broad recall)
+        let mut distinct_token_hits = 0usize;
+        for t in &terms {
+            let mut hit_here = false;
+            if stem_lower == *t {
+                score += 22.0;
+                hit_here = true;
+            } else if path_lower.contains(t) {
+                score += 10.0;
+                hit_here = true;
+            }
+            if !title_lower.is_empty() && title_lower.contains(t) {
+                score += 12.0;
+                hit_here = true;
+            }
+            if aliases_lower.iter().any(|a| a.contains(t)) {
+                score += 12.0;
+                hit_here = true;
+            }
+            if !meta_joined.is_empty() && meta_joined.contains(t) {
+                score += 8.0;
+                hit_here = true;
+            }
+
+            let mut heading_hits = 0usize;
+            for h in &headings {
+                if h.title.to_lowercase().contains(t) {
+                    heading_hits += 1;
+                }
+            }
+            if heading_hits > 0 {
+                score += (heading_hits.min(3) as f64) * 7.0;
+                hit_here = true;
+            }
+
+            let body_hits = body_lower.matches(t).count();
+            if body_hits > 0 {
+                let tf = body_hits as f64;
+                score += (tf / (tf + 1.5)) * 10.0;
+                hit_here = true;
+            }
+
+            if hit_here {
+                distinct_token_hits += 1;
+                mark_term(t);
+            }
+        }
+
+        if score <= 0.0 {
+            continue;
+        }
+
+        if distinct_token_hits > 1 {
+            score *= 1.0 + 0.2 * ((distinct_token_hits - 1).min(4) as f64);
+        }
+
+        // 3. Extract up to 3 best snippets with active heading context
+        let lines: Vec<&str> = content.lines().collect();
+        let mut snippets: Vec<SkillSearchSnippet> = Vec::new();
+        let mut used_ranges: Vec<(usize, usize)> = Vec::new();
+
+        for (idx, line) in lines.iter().enumerate() {
+            if snippets.len() >= 3 {
+                break;
+            }
+            let ll = line.to_lowercase();
+            let line_matches = phrases.iter().any(|p| ll.contains(p))
+                || terms.iter().any(|t| ll.contains(t));
+            if !line_matches {
+                continue;
+            }
+            if used_ranges.iter().any(|&(s, e)| idx >= s && idx <= e) {
+                continue;
+            }
+            let start = idx.saturating_sub(1);
+            let end = (idx + 1).min(lines.len().saturating_sub(1));
+            used_ranges.push((start, end));
+
+            let line_num = idx + 1;
+            let active_section = headings
+                .iter()
+                .rev()
+                .find(|h| h.line <= line_num)
+                .map(|h| h.title.clone());
+
+            let snippet_raw = lines[start..=end]
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" | ");
+
+            snippets.push(SkillSearchSnippet {
+                line: line_num,
+                section: active_section,
+                text: truncate_chars(&snippet_raw, 260),
+            });
+        }
+
+        if snippets.is_empty() && !lines.is_empty() {
+            let preview = lines
+                .iter()
+                .take(4)
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            if !preview.is_empty() {
+                snippets.push(SkillSearchSnippet {
+                    line: 1,
+                    section: None,
+                    text: truncate_chars(&preview, 240),
+                });
+            }
+        }
+
+        matches.push(SkillSearchMatch {
+            path: rel_path,
+            score: (score * 10.0).round() / 10.0,
+            title,
+            aliases,
+            matched_terms,
+            snippets,
+        });
+    }
+
+    matches.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    let total_matches = matches.len();
+    let limit = max_results.unwrap_or(8).clamp(1, 25);
+    matches.truncate(limit);
+
+    let payload = serde_json::json!({
+        "skill": skill_dir,
+        "queries": queries,
+        "total_files_searched": total_files_searched,
+        "total_matches": total_matches,
+        "results": matches
+    });
+    serde_json::to_string(&payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn read_skill_file(
+    skill_dir: String,
+    rel_path: String,
+    section: Option<String>,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<String, String> {
+    let base_dir = resolve_skill_dir(&skill_dir)?;
+    let (full_path, norm_rel) = resolve_skill_rel_path(&base_dir, &rel_path, true)?;
+    if !full_path.exists() || !full_path.is_file() {
+        return Err(format!(
+            "File \"{}\" not found in skill \"{}\". Use knowledge.list or knowledge.search to verify exact paths.",
+            norm_rel, skill_dir
+        ));
+    }
+
+    let raw = fs::read_to_string(&full_path).map_err(|e| e.to_string())?;
+    let lines: Vec<&str> = raw.lines().collect();
+    let total_lines = lines.len();
+    let (title, aliases, _) = extract_frontmatter_and_meta(&raw);
+    let headings = extract_markdown_headings(&raw);
+
+    let (slice_start, slice_end) = if let Some(sec) = section.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match find_section_line_range(&lines, sec) {
+            Some((s, e)) => (s, e),
+            None => {
+                let available: Vec<String> = headings.iter().map(|h| h.title.clone()).collect();
+                return Err(format!(
+                    "Section \"{}\" not found in \"{}\". Available headings: {:?}",
+                    sec, norm_rel, available
+                ));
+            }
+        }
+    } else if start_line.is_some() || end_line.is_some() {
+        let s = start_line.unwrap_or(1).max(1).min(total_lines.max(1));
+        let e = end_line.unwrap_or(total_lines.max(1)).max(s).min(total_lines.max(1));
+        (s, e)
+    } else {
+        (1, total_lines.max(1))
+    };
+
+    let max_chars = 12000usize;
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut char_acc = 0usize;
+    let mut actual_end = slice_start.saturating_sub(1);
+    let mut truncated = false;
+
+    if total_lines > 0 {
+        for idx in (slice_start - 1)..slice_end.min(total_lines) {
+            let line = lines[idx];
+            let line_chars = line.chars().count() + 1;
+            if !out_lines.is_empty() && char_acc + line_chars > max_chars {
+                truncated = true;
+                break;
+            }
+            out_lines.push(line.to_string());
+            char_acc += line_chars;
+            actual_end = idx + 1;
+        }
+    }
+
+    let payload = serde_json::json!({
+        "skill": skill_dir,
+        "path": norm_rel,
+        "title": title,
+        "aliases": aliases,
+        "total_lines": total_lines,
+        "returned_start_line": if total_lines == 0 { 0 } else { slice_start },
+        "returned_end_line": actual_end,
+        "truncated": truncated,
+        "headings": headings,
+        "content": out_lines.join("\n"),
+        "hint": if truncated {
+            Some("Content was truncated to protect context budget. Pass `section` (matching one of `headings`) or `start_line`/`end_line` to read more.")
+        } else {
+            None
+        }
+    });
+    serde_json::to_string(&payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn write_skill_file(
+    skill_dir: String,
+    rel_path: String,
+    content: String,
+    mode: Option<String>,
+) -> Result<String, String> {
+    let base_dir = resolve_skill_dir(&skill_dir)?;
+    let (full_path, norm_rel) = resolve_skill_rel_path(&base_dir, &rel_path, true)?;
+    let write_mode = mode
+        .as_deref()
+        .unwrap_or("overwrite")
+        .trim()
+        .to_lowercase();
+
+    let existed = full_path.exists();
+    if write_mode == "create_only" && existed {
+        return Err(format!(
+            "File \"{}\" already exists in skill \"{}\". Use mode=\"overwrite\", mode=\"append\", or knowledge.edit instead.",
+            norm_rel, skill_dir
+        ));
+    }
+
+    if let Some(parent) = full_path.parent() {
+        ensure_dir(&parent.to_path_buf());
+    }
+
+    let final_content = if write_mode == "append" && existed {
+        let prev = fs::read_to_string(&full_path).unwrap_or_default();
+        if prev.trim().is_empty() {
+            content
+        } else if prev.ends_with('\n') {
+            format!("{}\n{}", prev, content)
+        } else {
+            format!("{}\n\n{}", prev, content)
+        }
+    } else {
+        content
+    };
+
+    let bytes = final_content.len();
+    let lines = final_content.lines().count();
+    fs::write(&full_path, &final_content).map_err(|e| e.to_string())?;
+    bump_host_revision();
+
+    let payload = serde_json::json!({
+        "success": true,
+        "skill": skill_dir,
+        "path": norm_rel,
+        "mode": write_mode,
+        "created": !existed,
+        "bytes": bytes,
+        "lines": lines
+    });
+    serde_json::to_string(&payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn edit_skill_file(
+    skill_dir: String,
+    rel_path: String,
+    old_text: Option<String>,
+    new_text: Option<String>,
+    replace_all: Option<bool>,
+    section: Option<String>,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+) -> Result<String, String> {
+    let base_dir = resolve_skill_dir(&skill_dir)?;
+    let (full_path, norm_rel) = resolve_skill_rel_path(&base_dir, &rel_path, true)?;
+    if !full_path.exists() || !full_path.is_file() {
+        return Err(format!(
+            "File \"{}\" does not exist in skill \"{}\". Use knowledge.write to create it first.",
+            norm_rel, skill_dir
+        ));
+    }
+
+    let raw = fs::read_to_string(&full_path).map_err(|e| e.to_string())?;
+    let normalized_raw = raw.replace("\r\n", "\n");
+    let lines_before = normalized_raw.lines().count();
+    let replacement = new_text.unwrap_or_default().replace("\r\n", "\n");
+
+    let updated = if let Some(target) = old_text.filter(|s| !s.is_empty()) {
+        let target_norm = target.replace("\r\n", "\n");
+        let count = normalized_raw.matches(&target_norm).count();
+        if count == 0 {
+            return Err(format!(
+                "Could not find `old_text` in \"{}\". Call knowledge.read first to copy the exact existing text.",
+                norm_rel
+            ));
+        }
+        if count > 1 && !replace_all.unwrap_or(false) {
+            return Err(format!(
+                "`old_text` matched {} places in \"{}\". Include more surrounding context or pass replace_all=true.",
+                count, norm_rel
+            ));
+        }
+        if replace_all.unwrap_or(false) {
+            normalized_raw.replace(&target_norm, &replacement)
+        } else {
+            normalized_raw.replacen(&target_norm, &replacement, 1)
+        }
+    } else if let Some(sec) = section.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let lines: Vec<&str> = normalized_raw.lines().collect();
+        let (s, e) = find_section_line_range(&lines, sec).ok_or_else(|| {
+            let available: Vec<String> = extract_markdown_headings(&normalized_raw)
+                .into_iter()
+                .map(|h| h.title)
+                .collect();
+            format!(
+                "Section \"{}\" not found in \"{}\". Available headings: {:?}",
+                sec, norm_rel, available
+            )
+        })?;
+        let mut out: Vec<String> = Vec::new();
+        for l in &lines[..(s - 1)] {
+            out.push((*l).to_string());
+        }
+        // Keep original heading line if replacement doesn't start with a markdown heading
+        if !replacement.trim_start().starts_with('#') {
+            out.push(lines[s - 1].to_string());
+        }
+        if !replacement.is_empty() {
+            out.push(replacement.clone());
+        }
+        for l in &lines[e..] {
+            out.push((*l).to_string());
+        }
+        out.join("\n")
+    } else if let Some(s_in) = start_line {
+        let lines: Vec<&str> = normalized_raw.lines().collect();
+        let total = lines.len();
+        if s_in == 0 || s_in > total.max(1) {
+            return Err(format!(
+                "Invalid start_line {} for \"{}\" (total lines: {}).",
+                s_in, norm_rel, total
+            ));
+        }
+        let e_in = end_line.unwrap_or(s_in).max(s_in).min(total.max(1));
+        let mut out: Vec<String> = Vec::new();
+        for l in &lines[..(s_in - 1)] {
+            out.push((*l).to_string());
+        }
+        if !replacement.is_empty() {
+            for rl in replacement.lines() {
+                out.push(rl.to_string());
+            }
+        }
+        if e_in < total {
+            for l in &lines[e_in..] {
+                out.push((*l).to_string());
+            }
+        }
+        out.join("\n")
+    } else {
+        return Err(
+            "edit_skill_file requires one of: (`old_text` + `new_text`), (`section` + `new_text`), or (`start_line` + `end_line` + `new_text`)."
+                .to_string(),
+        );
+    };
+
+    let lines_after = updated.lines().count();
+    fs::write(&full_path, &updated).map_err(|e| e.to_string())?;
+    bump_host_revision();
+
+    let payload = serde_json::json!({
+        "success": true,
+        "skill": skill_dir,
+        "path": norm_rel,
+        "lines_before": lines_before,
+        "lines_after": lines_after,
+        "preview": truncate_chars(&replacement, 220)
+    });
+    serde_json::to_string(&payload).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_skill_file(skill_dir: String, rel_path: String) -> Result<String, String> {
+    let base_dir = resolve_skill_dir(&skill_dir)?;
+    let (full_path, norm_rel) = resolve_skill_rel_path(&base_dir, &rel_path, true)?;
+    if !full_path.exists() || !full_path.is_file() {
+        return Err(format!("File \"{}\" not found in skill \"{}\".", norm_rel, skill_dir));
+    }
+    if let Some(entry) = find_folder_entry_file(&base_dir) {
+        if entry == full_path {
+            return Err("Cannot delete the root entry file (SKILL.md) via delete_skill_file. Delete the folder skill itself from Skills Manager if intended.".to_string());
+        }
+    }
+    fs::remove_file(&full_path).map_err(|e| e.to_string())?;
+    // Clean up empty parent directories up to base_dir
+    let mut parent = full_path.parent();
+    while let Some(p) = parent {
+        if p == base_dir {
+            break;
+        }
+        if fs::read_dir(p).map(|mut d| d.next().is_none()).unwrap_or(false) {
+            let _ = fs::remove_dir(p);
+            parent = p.parent();
+        } else {
+            break;
+        }
+    }
+    bump_host_revision();
+
+    let payload = serde_json::json!({
+        "success": true,
+        "skill": skill_dir,
+        "deleted_path": norm_rel
+    });
+    serde_json::to_string(&payload).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -2928,6 +4043,14 @@ pub fn run() {
             load_skills,
             save_skill,
             delete_skill,
+            create_folder_skill,
+            open_skill_subfolder,
+            list_skill_files,
+            search_skill_files,
+            read_skill_file,
+            write_skill_file,
+            edit_skill_file,
+            delete_skill_file,
             open_skills_folder,
             save_credential,
             load_credential,

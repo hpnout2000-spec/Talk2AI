@@ -391,6 +391,7 @@ const DEFAULTS = {
   gemma4_google_thinking_preset: true,
   selected_model_type: 'glm53',
   glm53_thinking_support: true,
+  glimmer15_thinking_support: false,
   global_tools_reasoning_effort: 'max',
   glm53_clear_thinking: true,
 
@@ -664,11 +665,13 @@ export const settingsStore = {
             ];
           }
           settings = { ...DEFAULTS, ...parsed };
-          if (!['low', 'high', 'max', 'xhigh'].includes(settings.global_tools_reasoning_effort)) {
+          if (!['low', 'medium', 'high', 'max', 'xhigh'].includes(settings.global_tools_reasoning_effort)) {
             settings.global_tools_reasoning_effort = 'max';
           }
           const isGlm53 = settings.selected_model_type ? settings.selected_model_type === 'glm53' : !!settings.glm53_thinking_support;
+          const isGlimmer15 = settings.selected_model_type === 'glimmer15';
           settings.glm53_thinking_support = isGlm53;
+          settings.glimmer15_thinking_support = isGlimmer15;
           if (isGlm53) {
             settings.preserve_thinking = true;
             settings.genai_preserve_thinking = true;
@@ -701,7 +704,9 @@ export const settingsStore = {
   async save(newSettings) {
     const targetModel = newSettings.selected_model_type ?? settings.selected_model_type;
     const isGlm53 = targetModel ? targetModel === 'glm53' : !!(newSettings.glm53_thinking_support ?? settings.glm53_thinking_support);
+    const isGlimmer15 = targetModel === 'glimmer15';
     newSettings.glm53_thinking_support = isGlm53;
+    newSettings.glimmer15_thinking_support = isGlimmer15;
     if (isGlm53) {
       newSettings.preserve_thinking = true;
       newSettings.genai_preserve_thinking = true;

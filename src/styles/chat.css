@@ -92,6 +92,7 @@ body.genai-sidebar-open #genai-sidebar {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  gap: 10px;
   padding: 14px 20px;
   background: linear-gradient(to bottom, rgba(18, 18, 18, 0.65) 0%, rgba(18, 18, 18, 0.2) 60%, transparent 100%);
   border-bottom: none;
@@ -111,6 +112,7 @@ body.genai-sidebar-open #genai-sidebar {
   align-items: flex-start;
   gap: 10px;
   min-height: 44px;
+  min-width: 0;
 }
 
 .chat-header-right {
@@ -118,6 +120,7 @@ body.genai-sidebar-open #genai-sidebar {
   align-items: flex-start;
   gap: 10px;
   min-height: 44px;
+  flex-shrink: 0;
 }
 
 /* Circular Liquid Glass Toggle Buttons (Left and Right) */
@@ -244,6 +247,7 @@ body.ai-sidebar-open #btn-toggle-genai-header .icon-arrow-right {
 .current-character-info.open {
   width: 320px;
   height: 320px;
+  flex-shrink: 0;
   border-radius: 20px;
   background: rgba(255, 255, 255, 0.055);
   --glass-border-color: rgba(255, 255, 255, 0.2);
@@ -684,6 +688,7 @@ body.ai-sidebar-open #btn-toggle-genai-header .icon-arrow-right {
   position: relative;
   width: var(--morph-collapsed-width, 108px);
   height: 44px;
+  flex-shrink: 0;
   box-sizing: border-box;
   border-radius: 22px;
   background: rgba(255, 255, 255, 0.055);
@@ -769,7 +774,7 @@ body.ai-sidebar-open #btn-toggle-genai-header .icon-arrow-right {
 }
 
 #user-name-display {
-  max-width: 120px;
+  max-width: 160px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1376,38 +1381,305 @@ body.ai-sidebar-open #btn-toggle-genai-header .icon-arrow-right {
 
 
 
+@keyframes thinkingDropdownIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 .thinking-effort-dropdown {
   position: absolute;
-  bottom: calc(100% + 6px);
+  bottom: calc(100% + 10px);
   left: 0;
-  min-width: 120px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-light);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
+  min-width: 216px;
+  padding: 6px;
+  border-radius: 16px;
+  background: rgba(22, 24, 31, 0.78);
+  backdrop-filter: blur(28px) saturate(1.35);
+  -webkit-backdrop-filter: blur(28px) saturate(1.35);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.58),
+              inset 0 1px 0 rgba(255, 255, 255, 0.16);
   z-index: 200;
-  overflow: hidden;
-  padding: 4px;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  user-select: none;
+  -webkit-user-select: none;
+  animation: thinkingDropdownIn 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.thinking-effort-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .effort-option {
-  padding: 7px 10px;
-  font-size: var(--text-sm);
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 32px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
   color: var(--text-secondary);
-  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  border-radius: 10px;
   cursor: pointer;
-  transition: background 0.1s ease, color 0.1s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .effort-option:hover {
-  background: var(--bg-tertiary);
+  background: rgba(255, 255, 255, 0.07);
   color: var(--text-primary);
 }
 
 .effort-option.selected {
-  background: color-mix(in srgb, var(--accent-primary) 15%, transparent);
-  color: var(--accent-primary);
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
   font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.effort-option.selected::after {
+  content: '';
+  width: 6px;
+  height: 10px;
+  margin-right: 3px;
+  border: solid rgba(255, 255, 255, 0.92);
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg) translateY(-1px);
+  flex-shrink: 0;
+}
+
+.thinking-dropdown-divider {
+  height: 1px;
+  margin: 4px 6px;
+  background: rgba(255, 255, 255, 0.09);
+  flex-shrink: 0;
+}
+
+.thinking-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, opacity 0.14s ease, color 0.14s ease;
+}
+
+.thinking-toggle-row:hover {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.thinking-toggle-row.is-disabled {
+  opacity: 0.42;
+  pointer-events: none;
+}
+
+.thinking-toggle-row.is-locked {
+  cursor: default;
+}
+
+.thinking-toggle-row.is-locked:hover {
+  background: transparent;
+}
+
+.thinking-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.thinking-toggle-row:has(input:not(:checked)) .thinking-toggle-label {
+  color: var(--text-secondary);
+}
+
+.thinking-toggle-row:hover .thinking-toggle-label {
+  color: var(--text-primary);
+}
+
+/* Monochrome Liquid Glass compact toggle inside Thinking dropdowns */
+.thinking-effort-dropdown .toggle-switch,
+.thinking-effort-dropdown .toggle-switch.tiny {
+  pointer-events: none;
+  flex-shrink: 0;
+  width: 34px;
+  height: 20px;
+}
+
+.thinking-effort-dropdown .toggle-slider {
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.thinking-effort-dropdown .toggle-switch .toggle-slider::before,
+.thinking-effort-dropdown .toggle-switch.tiny .toggle-slider::before {
+  width: 14px;
+  height: 14px;
+  top: 50%;
+  left: 2px;
+  bottom: auto;
+  transform: translate(0, -50%);
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.18s ease;
+}
+
+.thinking-effort-dropdown .toggle-switch input:checked + .toggle-slider,
+.thinking-effort-dropdown .toggle-switch.tiny input:checked + .toggle-slider {
+  background: #ececec;
+  border-color: #ececec;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.thinking-effort-dropdown .toggle-switch input:checked + .toggle-slider::before,
+.thinking-effort-dropdown .toggle-switch.tiny input:checked + .toggle-slider::before {
+  transform: translate(14px, -50%);
+  background: #14151a;
+}
+
+.thinking-toggle-row.is-locked .toggle-switch input:checked + .toggle-slider {
+  opacity: 0.72;
+}
+
+/* Collapsible "Outdated" section */
+.thinking-more-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 5px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.thinking-more-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+}
+
+.thinking-more-btn.is-open {
+  color: var(--text-secondary);
+}
+
+.thinking-more-arrow {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.75;
+  transform: rotate(0deg);
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.thinking-more-btn.is-open .thinking-more-arrow {
+  transform: rotate(180deg);
+}
+
+.thinking-more-container {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.thinking-more-container .thinking-toggle-row {
+  border-radius: 8px;
+  min-height: 32px;
+  padding: 5px 8px;
+}
+
+.thinking-more-container .effort-option {
+  border-radius: 8px;
+  min-height: 30px;
+  padding: 5px 8px;
+}
+
+/* Info tooltip icon inside Extended row */
+.thinking-option-hint {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  cursor: help;
+  transition: color 0.14s ease;
+}
+
+.thinking-option-hint svg {
+  width: 13px;
+  height: 13px;
+}
+
+.thinking-option-hint:hover {
+  color: var(--text-primary);
+}
+
+.thinking-option-hint::after {
+  content: attr(data-tooltip);
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: -62px;
+  width: 204px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(16, 18, 24, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.58);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.45;
+  white-space: normal;
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity 0.14s ease, transform 0.14s ease;
+  z-index: 300;
+}
+
+.thinking-option-hint:hover::after {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 
@@ -1420,6 +1692,7 @@ body.ai-sidebar-open #btn-toggle-genai-header .icon-arrow-right {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
   padding: 72px var(--space-5) var(--chat-bottom-padding, clamp(130px, 15vh, 200px)) var(--space-5);
   display: flex;
   flex-direction: column;
@@ -3000,14 +3273,60 @@ body:not(.ai-comments-enabled) .btn-ai-comment {
   border-color: rgba(255, 255, 255, 0.15);
 }
 
-.active-lorebooks-container {
+.active-lorebooks-container,
+.active-knowledge-container {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.active-lorebooks-container:empty {
+.active-lorebooks-container:empty,
+.active-knowledge-container:empty {
   display: none;
+}
+
+/* ─── Character Chat Inline Knowledge RAG Tool Badges ────────────── */
+.chat-knowledge-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.chat-knowledge-tools:empty {
+  display: none;
+}
+
+.chat-knowledge-tool-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  font-size: var(--text-xs);
+  color: var(--text-tertiary);
+}
+
+.chat-knowledge-tool-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-style: italic;
+  color: var(--text-secondary);
+  opacity: 0.9;
+  animation: chatKnowledgePulse 1.6s ease-in-out infinite;
+}
+
+.chat-knowledge-tool-item .tool-wrench-icon {
+  display: inline-block;
+  vertical-align: -1px;
+  margin-right: 5px;
+  opacity: 0.72;
+}
+
+@keyframes chatKnowledgePulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 
 .chat-imagegen-container {
@@ -6086,7 +6405,11 @@ glm-thinking-snippets .glm-snippet.active {
   cursor: default;
   min-width: 155px;
 }
-.thinking-preview-header:not(.is-processing):not(.is-prefilling):hover {
+.thinking-preview-header.is-working {
+  cursor: default;
+  min-width: 110px;
+}
+.thinking-preview-header:not(.is-processing):not(.is-prefilling):not(.is-working):not(.is-recalling):not(.is-remembering):hover {
   background: var(--bg-hover);
 }
 .thinking-preview-header.expanded {
@@ -6143,8 +6466,8 @@ glm-thinking-snippets .glm-snippet.active {
   pointer-events: none;
 }
 
-/* In processing state: processing is visible */
-.thinking-preview-header.is-processing:not(.is-prefilling):not(.is-thinking) .thinking-label-processing {
+/* In processing state: processing is visible (only when no other state overrides it) */
+.thinking-preview-header.is-processing:not(.is-prefilling):not(.is-thinking):not(.is-recalling):not(.is-remembering):not(.is-working) .thinking-label-processing {
   opacity: 1;
   transform: translateX(0);
   pointer-events: auto;
@@ -6728,4 +7051,144 @@ glm-thinking-snippets .glm-snippet.active {
   opacity: 0.5;
   pointer-events: none;
   border-style: dashed;
+}
+
+/* ─── Smooth Text-Reflow FLIP & Fullscreen Curtain Lock ──────────── */
+
+#main-content > #chat-view-container,
+#main-content > #group-chat-view-container,
+#main-content > #book-view-container,
+#main-content > #game-view-container,
+#main-content > #album-view-container {
+  position: relative;
+}
+
+#main-content.is-main-width-locked > #chat-view-container:not(.hidden),
+#main-content.is-main-width-locked > #group-chat-view-container:not(.hidden),
+#main-content.is-main-width-locked > #book-view-container:not(.hidden),
+#main-content.is-main-width-locked > #game-view-container:not(.hidden),
+#main-content.is-main-width-locked > #album-view-container:not(.hidden) {
+  width: var(--main-locked-width) !important;
+  min-width: var(--main-locked-width) !important;
+  max-width: var(--main-locked-width) !important;
+  flex-shrink: 0 !important;
+  align-self: flex-start !important;
+}
+
+.is-text-reflowing {
+  overflow-x: hidden !important;
+  scroll-behavior: auto !important;
+}
+
+.is-text-reflowing.is-reflow-no-scroll::-webkit-scrollbar-thumb {
+  background: transparent !important;
+}
+
+.is-text-reflowing > :not(.reflow-ghost-layer):not(.reflow-word-layer) {
+  position: relative;
+  z-index: 1;
+}
+
+.is-text-reflowing .genai-msg-bubble,
+.is-text-reflowing .genai-step-bubble,
+.is-text-reflowing .message-content,
+.is-text-reflowing .genai-msg-bubble a,
+.is-text-reflowing .message-content a,
+.is-text-reflowing .is-reflow-text-host {
+  transition: none !important;
+}
+
+.reflow-ghost-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+  contain: layout style;
+}
+
+.reflow-word-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+  contain: layout style;
+}
+
+.reflow-fly-word {
+  position: absolute;
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  line-height: normal;
+  white-space: pre;
+  pointer-events: none;
+  transform-origin: top left;
+}
+
+/* Note: omit -webkit-text-fill-color here so ::marker bullets never inherit transparent fill in Chromium! */
+.is-reflow-text-host {
+  color: transparent !important;
+  text-decoration-color: transparent !important;
+}
+
+a.is-reflow-text-host {
+  border-bottom-color: transparent !important;
+}
+
+.genai-msg-bubble li.is-reflow-text-host::marker,
+.message-content li.is-reflow-text-host::marker,
+li.is-reflow-text-host::marker {
+  color: var(--reflow-marker-color, #9aa0a6) !important;
+}
+
+.is-reflow-atomic-visible {
+  color: var(--reflow-fg-color) !important;
+}
+
+.reflow-bubble-ghost {
+  position: absolute;
+  box-sizing: border-box;
+  border-style: solid;
+  border-width: 1px;
+  pointer-events: none;
+  will-change: left, top, width, height, background-color, border-color;
+}
+
+.is-reflow-host-bubble,
+body.genai-fullscreen .genai-msg.genai-assistant .genai-msg-bubble.is-reflow-host-bubble,
+.genai-msg.genai-assistant .genai-msg-bubble.is-reflow-host-bubble,
+.genai-msg.genai-user .genai-msg-bubble.is-reflow-host-bubble,
+.genai-step-bubble.is-reflow-host-bubble,
+.message .message-content.is-reflow-host-bubble {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition: none !important;
+}
+
+.reflow-fly-inline {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border-style: solid;
+  border-width: 1px;
+  line-height: 1;
+  white-space: pre;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.is-reflow-inline-hidden {
+  visibility: hidden !important;
 }
